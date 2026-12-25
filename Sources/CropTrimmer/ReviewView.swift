@@ -93,18 +93,9 @@ struct ReviewView: View {
             let outputImage = try await exported
             guard !Task.isCancelled, selected?.id == result.id else { return }
             originalImage = sourceImage; resultImage = outputImage
-            let asset = AVURLAsset(url: model.viewingURL(for: result.sourceURL))
-            let duration = try await asset.load(.duration)
-            let tracks = try await asset.loadTracks(withMediaType: .video)
-            if let track = tracks.first {
-                let size = try await track.load(.naturalSize)
-                let transform = try await track.load(.preferredTransform)
-                let upright = size.applying(transform)
-                let attributes = try FileManager.default.attributesOfItem(atPath: result.sourceURL.path)
-                let bytes = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-                guard !Task.isCancelled, selected?.id == result.id else { return }
-                originalDetails = "\(timeLabel(duration.seconds)) · \(Int(abs(upright.width))) × \(Int(abs(upright.height))) · \(byteLabel(bytes))"
-            }
+            let details = try await model.originalDetails(for: result.sourceURL)
+            guard !Task.isCancelled, selected?.id == result.id else { return }
+            originalDetails = details
         } catch {
             guard !Task.isCancelled else { return }
             previewError = "A comparison frame could not be loaded. Use Play result or Reveal in Finder to inspect the saved movie."

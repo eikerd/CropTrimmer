@@ -122,6 +122,19 @@ final class PreviewFallbackTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
     }
 
+    @MainActor
+    func testOriginalDetailsDescribeTheOriginalNotItsPreview() async throws {
+        _ = NSApplication.shared
+        let url = try fixture("Odd.avi", ["-c:v", "ffv1", "-vf", "format=yuv444p,scale=161:121", "-pix_fmt", "yuv444p"], seconds: 1)
+        let model = EditorModel()
+        defer { model.shutdown() }
+        model.open(url)
+        try await waitUntil { !model.isBusy }
+        XCTAssertNotEqual(try viewedFile(model), url)
+        let details = try await model.originalDetails(for: url)
+        XCTAssertTrue(details.contains("161 × 121"), details)
+    }
+
     func testAFailedPreviewSaysWhy() async throws {
         let engine = MediaEngine()
         let source = try await engine.inspect(fixture("One.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 1))

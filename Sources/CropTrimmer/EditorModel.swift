@@ -500,6 +500,12 @@ final class EditorModel: ObservableObject {
     /// The file AVFoundation should read frames from when it wants the movie at `url`.
     func viewingURL(for url: URL) -> URL { previews[url]?.url ?? url }
 
+    /// Length, size and bytes of the original itself; a preview's sides can differ by a pixel.
+    func originalDetails(for url: URL) async throws -> String {
+        let original = try await engine.inspect(url)
+        return "\(timeLabel(original.duration)) · \(original.width) × \(original.height) · \(byteLabel(original.identity.size))"
+    }
+
     private func playableURL(for source: MediaSource, generation requested: UUID) async throws -> URL {
         discardUnneededPreviews(keeping: source.url)
         if let preview = previews[source.url] {
