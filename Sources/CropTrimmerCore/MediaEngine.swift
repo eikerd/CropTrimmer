@@ -173,12 +173,16 @@ public actor MediaEngine {
     /// A damaged movie can log a line per bad frame and still convert well enough to watch, so a
     /// preview tolerates far more diagnostics than the other jobs before giving up.
     private static let previewErrorLimit: Int64 = 64_000_000
+    /// Free space a preview never eats into. It is measured per conversion, so it also bounds how
+    /// far the previews kept for the Exports sheet can add up.
+    private static let diskReserve: Int64 = 2_000_000_000
 
     /// Writes a version of `source` that AVFoundation can play, for the viewer only: exports still read
     /// the original. Timing, dimensions and orientation match it, so editor times and crops carry over.
     /// Tries the cheapest route first — H.264 in a foreign container only needs new packaging — then
     /// the hardware encoder, then libx264 for Macs or frame sizes the hardware encoder refuses.
-    public func makePreview(of source: MediaSource, in directory: URL, progress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
+    /// `sizeLimit` bounds the file; by default it is whatever leaves `diskReserve` free on the volume.
+    public func makePreview(of source: MediaSource, in directory: URL, sizeLimit: Int64? = nil, progress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
         try unchanged(source)
         // 4:2:0 needs even sides; an odd edge gains one duplicated-by-scaling pixel in the preview only.
         let even = ["-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-fps_mode", "vfr", "-enc_time_base", "-1", "-g", "30"]
@@ -187,14 +191,23 @@ public actor MediaEngine {
         attempts.append(even + ["-c:v", "h264_videotoolbox", "-q:v", "65"])
         attempts.append(even + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18"])
         var failure: Error = MediaError.failed("No preview could be made.")
+        let noSpace = MediaError.unavailable("There is not enough free disk space to prepare a preview of this movie. Free some space and open it again.")
         for video in attempts {
+            let free = (try? FileManager.default.attributesOfFileSystem(forPath: directory.path))?[.systemFreeSize] as? NSNumber
+            let limit = sizeLimit ?? (free.map { $0.int64Value - Self.diskReserve } ?? .max)
+            guard limit > 0 else { throw noSpace }
             let output = directory.appendingPathComponent("preview-" + UUID().uuidString + ".mp4")
             do {
                 _ = try await run("ffmpeg", arguments: ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", source.url.path,
                     "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"] + video +
                     ["-af", "aresample=async=1", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart",
-                     "-progress", "pipe:1", "-nostats", "-f", "mp4", output.path], duration: source.duration, errorLimit: Self.previewErrorLimit) { value, _ in
+                     "-fs", String(limit), "-progress", "pipe:1", "-nostats", "-f", "mp4", output.path], duration: source.duration, errorLimit: Self.previewErrorLimit) { value, _ in
                     progress(value, "Preparing a preview macOS can play")
+                }
+                // FFmpeg reports success when -fs cuts a file short, so a preview at the limit is a partial one.
+                if try SourceIdentity(url: output).size >= limit {
+                    try? FileManager.default.removeItem(at: output)
+                    throw noSpace
                 }
                 guard await NativeTimeline.isPlayable(output) else { throw MediaError.failed("macOS cannot play the converted preview.") }
                 try unchanged(source)
@@ -203,6 +216,7 @@ public actor MediaEngine {
                 try? FileManager.default.removeItem(at: output)
                 if Task.isCancelled || isCancellation(error) { throw MediaError.cancelled }
                 if case MediaError.sourceChanged = error { throw error }
+                if error.localizedDescription == noSpace.localizedDescription { throw error }
                 failure = error
             }
         }

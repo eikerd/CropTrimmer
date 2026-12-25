@@ -57,7 +57,7 @@ The output is **`build/Crop Trimmer.app`**. This is a local development build, n
 
 ## Current support boundary
 
-The viewer uses AVFoundation. A movie macOS cannot play itself — AV1 on Macs without an AV1 decoder, VP9, AVI, WMV, FLV, MKV — is converted by FFmpeg to a temporary H.264 preview when it opens, with progress and **Cancel**. H.264 in a foreign container is only repackaged, which is much faster. The preview serves the viewer, thumbnails and frame sampling; exports always read the original. It is deleted when another movie replaces it (kept while the Exports sheet still compares against it) and on quit.
+The viewer uses AVFoundation. A movie macOS cannot play itself — AV1 on Macs without an AV1 decoder, VP9, AVI, WMV, FLV, MKV — is converted by FFmpeg to a temporary H.264 preview when it opens, with progress and **Cancel**. H.264 in a foreign container is only repackaged, which is much faster. The preview serves the viewer, thumbnails and frame sampling; exports always read the original. It is deleted when another movie replaces it (kept while the Exports sheet still compares against it) and on quit; one left by a crash is deleted at the next launch. A preview always leaves 2 GB of disk free, and the open is refused if it cannot.
 
 Fast copy currently supports zero-video-start H.264/HEVC MP4/MOV with compatible audio tracks. Unsupported copy structures resolve to accurate encoding in Automatic, where supported. A static/repeated picture can make hash-based boundary correspondence ambiguous and cause fallback. Copy retains the first video and all audio tracks; encoding retains the first video and first audio track. Subtitles, chapters, attachments, and extra video are omitted and disclosed.
 

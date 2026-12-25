@@ -135,6 +135,47 @@ final class PreviewFallbackTests: XCTestCase {
         XCTAssertTrue(details.contains("161 × 121"), details)
     }
 
+    /// Matroska reports where its content ends, not how long it is: 5 s for a 4 s picture starting at 1 s.
+    @MainActor
+    func testALateStartingMatroskaEndsWithItsPicture() async throws {
+        _ = NSApplication.shared
+        let url = try fixture("Late.mkv", ["-c:v", "libx264", "-c:a", "aac", "-output_ts_offset", "1"], seconds: 4)
+        let model = EditorModel()
+        defer { model.shutdown() }
+        model.open(url)
+        try await waitUntil { !model.isBusy }
+        let source = try XCTUnwrap(model.source, model.errorMessage ?? "open failed")
+        XCTAssertEqual(source.duration, 4, accuracy: 0.05)
+        model.addLoop(); model.resetRange()
+        try await waitUntil { model.loops.selectedID.map { model.queuePlans[$0] != nil } ?? false }
+        model.export()
+        try await waitUntil { !model.isBusy }
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(try XCTUnwrap(model.results.first).duration, 4, accuracy: 0.1)
+    }
+
+    func testAPreviewThatWouldOutgrowItsLimitIsRefusedAndRemoved() async throws {
+        let engine = MediaEngine()
+        let source = try await engine.inspect(fixture("Big.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 6))
+        let folder = directory.appendingPathComponent("previews")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            _ = try await engine.makePreview(of: source, in: folder, sizeLimit: 50_000) { _, _ in }
+            XCTFail("a cut-short preview must not be accepted")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("disk space"), error.localizedDescription) }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
+    }
+
+    func testOnlyPreviewsOfDeadProcessesAreReclaimed() throws {
+        let finished = Process(); finished.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try finished.run(); finished.waitUntilExit()
+        let id = UUID().uuidString
+        let names = ["CropTrimmer-preview-\(finished.processIdentifier)-\(id)", "CropTrimmer-preview-\(getpid())-\(id)", "CropTrimmer-preview-notes"]
+        for name in names { try FileManager.default.createDirectory(at: directory.appendingPathComponent(name), withIntermediateDirectories: true) }
+        EditorModel.removeAbandonedPreviews(in: directory)
+        XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: directory.path)), Set(names.dropFirst()))
+    }
+
     func testAFailedPreviewSaysWhy() async throws {
         let engine = MediaEngine()
         let source = try await engine.inspect(fixture("One.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 1))

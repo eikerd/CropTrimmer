@@ -108,8 +108,10 @@ final class EditorModel: ObservableObject {
     let lookStore = SavedLookStore()
     /// Playable stand-ins for movies macOS cannot play itself, by the original's URL. Only the viewer
     /// and frame sampling read them; planning and exporting always use the original.
-    private var previews: [URL: (identity: SourceIdentity, url: URL)] = [:]
-    private lazy var previewDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("CropTrimmer-preview-" + UUID().uuidString)
+    private var previews: [URL: (identity: SourceIdentity, url: URL, duration: Double)] = [:]
+    private lazy var previewDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(EditorModel.previewPrefix + "\(ProcessInfo.processInfo.processIdentifier)-" + UUID().uuidString)
+    private nonisolated static let previewPrefix = "CropTrimmer-preview-"
     private var openingTask: Task<Void, Never>?
     private var planningTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
@@ -131,7 +133,20 @@ final class EditorModel: ObservableObject {
     private var jobID: UUID?
     private var colorPreviewTask: Task<Void, Never>?
 
+    /// Deletes previews left behind by a crash or force quit. The folder name carries the process
+    /// that made it, so one belonging to a copy of the app that is still running is left alone.
+    nonisolated static func removeAbandonedPreviews(in directory: URL = FileManager.default.temporaryDirectory) {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders where folder.lastPathComponent.hasPrefix(previewPrefix) {
+            let parts = folder.lastPathComponent.dropFirst(previewPrefix.count).split(separator: "-", maxSplits: 1)
+            guard parts.count == 2, UUID(uuidString: String(parts[1])) != nil, let pid = pid_t(parts[0]), pid > 0,
+                  kill(pid, 0) == -1, errno == ESRCH else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     init() {
+        Self.removeAbandonedPreviews()
         reloadLooks()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 30, preferredTimescale: 60000), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
@@ -457,10 +472,11 @@ final class EditorModel: ObservableObject {
         source = nil; loops = MovieLoops(); plan = nil; thumbnails = []; estimates = [:]; position = 0; cropAdjusting = false
         openingTask = Task {
             do {
-                let inspected = try await engine.inspect(url)
+                var inspected = try await engine.inspect(url)
                 try Task.checkCancellation()
                 let asset = AVURLAsset(url: try await playableURL(for: inspected, generation: requestedGeneration))
                 try Task.checkCancellation()
+                if let preview = previews[url] { inspected = inspected.ending(at: preview.duration) }
                 let origin = try await NativeTimeline.videoOrigin(in: asset)
                 try Task.checkCancellation()
                 guard generation == requestedGeneration else { return }
@@ -523,7 +539,12 @@ final class EditorModel: ObservableObject {
                 self.status = "\(message) · \(name)"
             }
         }
-        previews[source.url] = (source.identity, preview)
+        do {
+            previews[source.url] = (source.identity, preview, try await engine.inspect(preview).duration)
+        } catch {
+            try? FileManager.default.removeItem(at: preview)
+            throw error
+        }
         return preview
     }
 
