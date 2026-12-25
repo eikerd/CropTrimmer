@@ -4,7 +4,7 @@ tool: claude-code
 model: claude-opus-5-6
 repo: eikerd/CropTrimmer
 branch: playback-fallback
-pr: pending
+pr: https://github.com/eikerd/CropTrimmer/pull/16
 state: pr-open
 deployed: no
 loose_ends: 2 (listed below)
