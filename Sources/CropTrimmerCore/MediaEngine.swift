@@ -170,6 +170,59 @@ public actor MediaEngine {
         return result
     }
 
+    /// A damaged movie can log a line per bad frame and still convert well enough to watch, so a
+    /// preview tolerates far more diagnostics than the other jobs before giving up.
+    private static let previewErrorLimit: Int64 = 64_000_000
+    /// Free space a preview never eats into. It is measured per conversion, so it also bounds how
+    /// far the previews kept for the Exports sheet can add up.
+    private static let diskReserve: Int64 = 2_000_000_000
+
+    /// Writes a version of `source` that AVFoundation can play, for the viewer only: exports still read
+    /// the original. Timing, dimensions and orientation match it, so editor times and crops carry over.
+    /// Tries the cheapest route first — H.264 in a foreign container only needs new packaging — then
+    /// the hardware encoder, then libx264 for Macs or frame sizes the hardware encoder refuses.
+    /// `sizeLimit` bounds the file; by default it is whatever leaves `diskReserve` free on the volume.
+    public func makePreview(of source: MediaSource, in directory: URL, sizeLimit: Int64? = nil, progress: @escaping @Sendable (Double, String) -> Void) async throws -> URL {
+        try unchanged(source)
+        // 4:2:0 needs even sides; an odd edge gains one duplicated-by-scaling pixel in the preview only.
+        let even = ["-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p", "-fps_mode", "vfr", "-enc_time_base", "-1", "-g", "30"]
+        var attempts: [[String]] = []
+        if source.videoCodec == "h264", source.color.pixelFormat == "yuv420p" { attempts.append(["-c:v", "copy"]) }
+        attempts.append(even + ["-c:v", "h264_videotoolbox", "-q:v", "65"])
+        attempts.append(even + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "18"])
+        var failure: Error = MediaError.failed("No preview could be made.")
+        let noSpace = MediaError.unavailable("There is not enough free disk space to prepare a preview of this movie. Free some space and open it again.")
+        for video in attempts {
+            let free = (try? FileManager.default.attributesOfFileSystem(forPath: directory.path))?[.systemFreeSize] as? NSNumber
+            let limit = sizeLimit ?? (free.map { $0.int64Value - Self.diskReserve } ?? .max)
+            guard limit > 0 else { throw noSpace }
+            let output = directory.appendingPathComponent("preview-" + UUID().uuidString + ".mp4")
+            do {
+                _ = try await run("ffmpeg", arguments: ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", source.url.path,
+                    "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"] + video +
+                    ["-af", "aresample=async=1", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart",
+                     "-fs", String(limit), "-progress", "pipe:1", "-nostats", "-f", "mp4", output.path], duration: source.duration, errorLimit: Self.previewErrorLimit) { value, _ in
+                    progress(value, "Preparing a preview macOS can play")
+                }
+                // FFmpeg reports success when -fs cuts a file short, so a preview at the limit is a partial one.
+                if try SourceIdentity(url: output).size >= limit {
+                    try? FileManager.default.removeItem(at: output)
+                    throw noSpace
+                }
+                guard await NativeTimeline.isPlayable(output) else { throw MediaError.failed("macOS cannot play the converted preview.") }
+                try unchanged(source)
+                return output
+            } catch {
+                try? FileManager.default.removeItem(at: output)
+                if Task.isCancelled || isCancellation(error) { throw MediaError.cancelled }
+                if case MediaError.sourceChanged = error { throw error }
+                if error.localizedDescription == noSpace.localizedDescription { throw error }
+                failure = error
+            }
+        }
+        throw MediaError.unavailable("This movie cannot be played by macOS, and converting it for preview failed. " + failure.localizedDescription)
+    }
+
     /// Joins finished loop movies into one clip, in the order given. Every segment is scaled to fit
     /// inside the chosen frame without distortion and centred on black, so loops that were cropped
     /// or turned differently still share one timeline. This always re-encodes: the concat filter
@@ -514,7 +567,7 @@ public actor MediaEngine {
 
     /// File-backed stdout/stderr avoid pipe deadlocks. Polling yields the actor for cancellation,
     /// bounds diagnostics, and reads FFmpeg progress without blocking the main thread.
-    private func run(_ command: String, arguments: [String], duration: Double? = nil, outputLimit: Int = 16_000_000,
+    private func run(_ command: String, arguments: [String], duration: Double? = nil, outputLimit: Int = 16_000_000, errorLimit: Int64 = 2_000_000,
                      progress: @escaping @Sendable (Double, String) -> Void = { _, _ in }) async throws -> Data {
         try Task.checkCancellation()
         let token = cancellation
@@ -544,7 +597,7 @@ public actor MediaEngine {
             }
             let size = (try? SourceIdentity(url: stdout).size) ?? 0
             let errorSize = (try? SourceIdentity(url: stderr).size) ?? 0
-            if size > outputLimit || errorSize > 2_000_000 { exceeded = true }
+            if size > outputLimit || errorSize > errorLimit { exceeded = true }
             // Progress lines are appended, so only the tail is read; a full re-read every poll
             // would grow quadratically over a long export.
             if let duration, duration > 0, size < outputLimit, let data = try? tail(of: stdout, size: size, bytes: 4_096) {
@@ -562,7 +615,7 @@ public actor MediaEngine {
         // A process can exit between polls, so the limit is enforced once more on the final files.
         let finalSize = (try? SourceIdentity(url: stdout).size) ?? 0
         let finalErrorSize = (try? SourceIdentity(url: stderr).size) ?? 0
-        if finalSize > outputLimit || finalErrorSize > 2_000_000 { exceeded = true }
+        if finalSize > outputLimit || finalErrorSize > errorLimit { exceeded = true }
         if exceeded { throw MediaError.failed("Media inspection exceeded its bounded output limit. Choose Accurate trim or a different source.") }
         guard process.terminationStatus == 0 else {
             let diagnostics = (try? Data(contentsOf: stderr)).map { String(decoding: $0.suffix(6_000), as: UTF8.self) } ?? ""

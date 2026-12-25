@@ -106,6 +106,12 @@ final class EditorModel: ObservableObject {
     let player = AVPlayer()
     let engine = MediaEngine()
     let lookStore = SavedLookStore()
+    /// Playable stand-ins for movies macOS cannot play itself, by the original's URL. Only the viewer
+    /// and frame sampling read them; planning and exporting always use the original.
+    private var previews: [URL: (identity: SourceIdentity, url: URL, duration: Double)] = [:]
+    private lazy var previewDirectory = FileManager.default.temporaryDirectory
+        .appendingPathComponent(EditorModel.previewPrefix + "\(ProcessInfo.processInfo.processIdentifier)-" + UUID().uuidString)
+    private nonisolated static let previewPrefix = "CropTrimmer-preview-"
     private var openingTask: Task<Void, Never>?
     private var planningTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
@@ -127,7 +133,20 @@ final class EditorModel: ObservableObject {
     private var jobID: UUID?
     private var colorPreviewTask: Task<Void, Never>?
 
+    /// Deletes previews left behind by a crash or force quit. The folder name carries the process
+    /// that made it, so one belonging to a copy of the app that is still running is left alone.
+    nonisolated static func removeAbandonedPreviews(in directory: URL = FileManager.default.temporaryDirectory) {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for folder in folders where folder.lastPathComponent.hasPrefix(previewPrefix) {
+            let parts = folder.lastPathComponent.dropFirst(previewPrefix.count).split(separator: "-", maxSplits: 1)
+            guard parts.count == 2, UUID(uuidString: String(parts[1])) != nil, let pid = pid_t(parts[0]), pid > 0,
+                  kill(pid, 0) == -1, errno == ESRCH else { continue }
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     init() {
+        Self.removeAbandonedPreviews()
         reloadLooks()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1.0 / 30, preferredTimescale: 60000), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
@@ -241,6 +260,7 @@ final class EditorModel: ObservableObject {
         let sampledTime = loop.start + loop.duration / 2
         // The samplers take asset time; editor time counts from the first picture.
         let origin = playbackOrigin
+        let frames = viewingURL(for: source.url)
         isSuggestingColor = true
         status = "Analyzing a representative frame…"
         colorSuggestionTask = Task { @MainActor [weak self] in
@@ -248,7 +268,7 @@ final class EditorModel: ObservableObject {
             defer { self.isSuggestingColor = false; self.colorSuggestionTask = nil }
             do {
                 let suggestion = try await Task.detached(priority: .userInitiated) {
-                    try await AutomaticColorSuggestion.suggest(url: source.url, time: sampledTime + origin)
+                    try await AutomaticColorSuggestion.suggest(url: frames, time: sampledTime + origin)
                 }.value
                 try Task.checkCancellation()
                 guard self.generation == requestedGeneration,
@@ -282,6 +302,7 @@ final class EditorModel: ObservableObject {
             let sampledTime = loop.start + loop.duration / 2
             // The samplers take asset time; editor time counts from the first picture.
             let origin = self?.playbackOrigin ?? 0
+            let frames = self?.viewingURL(for: source.url) ?? source.url
             self?.isSuggestingColor = true
             self?.status = "Fitting the matching reference frame…"
             self?.colorSuggestionTask = Task { @MainActor [weak self] in
@@ -289,7 +310,7 @@ final class EditorModel: ObservableObject {
                 defer { self.isSuggestingColor = false; self.colorSuggestionTask = nil }
                 do {
                     let suggestion = try await Task.detached(priority: .userInitiated) {
-                        try await AutomaticColorSuggestion.suggest(url: source.url, time: sampledTime + origin, referenceURL: url)
+                        try await AutomaticColorSuggestion.suggest(url: frames, time: sampledTime + origin, referenceURL: url)
                     }.value
                     try Task.checkCancellation()
                     guard self.generation == requestedGeneration,
@@ -339,6 +360,7 @@ final class EditorModel: ObservableObject {
             let sampledTime = loop.start + loop.duration / 2
             // The samplers take asset time; editor time counts from the first picture.
             let origin = self?.playbackOrigin ?? 0
+            let frames = self?.viewingURL(for: source.url) ?? source.url
             self?.isSuggestingColor = true
             self?.status = "Asking the color model for a reference match…"
             self?.colorSuggestionTask = Task { @MainActor [weak self] in
@@ -346,7 +368,7 @@ final class EditorModel: ObservableObject {
                 defer { self.isSuggestingColor = false; self.colorSuggestionTask = nil }
                 do {
                     let result = try await Task.detached(priority: .userInitiated) {
-                        let frame = try await AutomaticColorSuggestion.framePNGData(url: source.url, time: sampledTime + origin)
+                        let frame = try await AutomaticColorSuggestion.framePNGData(url: frames, time: sampledTime + origin)
                         let reference = try Data(contentsOf: url, options: .mappedIfSafe)
                         guard reference.count <= 16 * 1024 * 1024 else { throw MediaError.failed("The reference image is too large for a color provider request.") }
                         let request = ColorSuggestionRequest(mode: .unrelatedReference, sourceImage: frame, referenceImage: reference, sourceID: source.id.uuidString)
@@ -402,6 +424,7 @@ final class EditorModel: ObservableObject {
             let renamed = try SourceRenamer.rename(sourceURL: source.url, identity: source.identity, baseName: baseName)
             guard renamed.path != source.url.path else { return true }
             let savedLoops = loops; let savedPosition = position
+            if let preview = previews.removeValue(forKey: source.url) { previews[renamed] = preview }
             for index in results.indices {
                 if results[index].sourceURL == source.url { results[index].sourceURL = renamed }
                 if results[index].url == source.url { results[index].url = renamed }
@@ -424,7 +447,7 @@ final class EditorModel: ObservableObject {
         guard let key else { throw MediaError.invalid("Add your OpenRouter API key in Settings.") }
         // The crop tool picks what the model looks at; no crop means the whole frame, turned as the loop is.
         let crop = settings.cropEnabled ? settings.crop : nil
-        let frame = try await AutomaticColorSuggestion.framePNGData(url: source.url, time: time + playbackOrigin, maximumSide: 512, crop: crop, rotation: settings.rotation)
+        let frame = try await AutomaticColorSuggestion.framePNGData(url: viewingURL(for: source.url), time: time + playbackOrigin, maximumSide: 512, crop: crop, rotation: settings.rotation)
         try Task.checkCancellation()
         guard self.source?.id == sourceID else { throw CancellationError() }
         let name = try await FilenameVisionProvider().suggest(framePNG: frame, model: namingModel, apiKey: key)
@@ -449,12 +472,11 @@ final class EditorModel: ObservableObject {
         source = nil; loops = MovieLoops(); plan = nil; thumbnails = []; estimates = [:]; position = 0; cropAdjusting = false
         openingTask = Task {
             do {
-                let inspected = try await engine.inspect(url)
+                var inspected = try await engine.inspect(url)
                 try Task.checkCancellation()
-                let asset = AVURLAsset(url: url)
-                let playable = try await asset.load(.isPlayable)
+                let asset = AVURLAsset(url: try await playableURL(for: inspected, generation: requestedGeneration))
                 try Task.checkCancellation()
-                guard playable else { throw MediaError.unavailable("This movie cannot play in the native macOS viewer. This MVP supports movies playable by AVFoundation, such as compatible MP4 and MOV files.") }
+                if let preview = previews[url] { inspected = inspected.ending(at: preview.duration) }
                 let origin = try await NativeTimeline.videoOrigin(in: asset)
                 try Task.checkCancellation()
                 guard generation == requestedGeneration else { return }
@@ -479,7 +501,8 @@ final class EditorModel: ObservableObject {
             } catch {
                 guard generation == requestedGeneration else { return }
                 isBusy = false; resumeAfterOpening = false
-                if error is CancellationError {
+                discardUnneededPreviews()
+                if error is CancellationError || (error as? MediaError)?.errorDescription == MediaError.cancelled.errorDescription {
                     status = snapshot == nil ? "Opening cancelled" : "Renamed to \(url.lastPathComponent) · reload cancelled"
                 }
                 else {
@@ -488,6 +511,54 @@ final class EditorModel: ObservableObject {
                 }
             }
         }
+    }
+
+    /// The file AVFoundation should read frames from when it wants the movie at `url`.
+    func viewingURL(for url: URL) -> URL { previews[url]?.url ?? url }
+
+    /// Length, size and bytes of the original itself; a preview's sides can differ by a pixel.
+    func originalDetails(for url: URL) async throws -> String {
+        let original = try await engine.inspect(url)
+        return "\(timeLabel(original.duration)) · \(original.width) × \(original.height) · \(byteLabel(original.identity.size))"
+    }
+
+    private func playableURL(for source: MediaSource, generation requested: UUID) async throws -> URL {
+        discardUnneededPreviews(keeping: source.url)
+        if let preview = previews[source.url] {
+            if preview.identity == source.identity { return preview.url }
+            discardPreview(for: source.url)
+        }
+        if await NativeTimeline.isPlayable(source.url) { return source.url }
+        try Task.checkCancellation()
+        try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
+        let name = source.url.lastPathComponent
+        let preview = try await engine.makePreview(of: source, in: previewDirectory) { [weak self] value, message in
+            Task { @MainActor in
+                guard let self, self.generation == requested, self.isBusy, self.source == nil else { return }
+                self.progress = value
+                self.status = "\(message) · \(name)"
+            }
+        }
+        do {
+            previews[source.url] = (source.identity, preview, try await engine.inspect(preview).duration)
+        } catch {
+            try? FileManager.default.removeItem(at: preview)
+            throw error
+        }
+        return preview
+    }
+
+    /// Stand-ins are full-length movies, so only the one being opened and those the Exports sheet
+    /// still compares against stay on disk.
+    private func discardUnneededPreviews(keeping opening: URL? = nil) {
+        for url in Array(previews.keys) where url != opening && !results.contains(where: { $0.sourceURL == url }) {
+            discardPreview(for: url)
+        }
+    }
+
+    private func discardPreview(for url: URL) {
+        guard let preview = previews.removeValue(forKey: url) else { return }
+        try? FileManager.default.removeItem(at: preview.url)
     }
 
     private func settingsChanged(from old: EditSettings) {
@@ -1161,5 +1232,8 @@ final class EditorModel: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         scopedURL?.stopAccessingSecurityScopedResource()
+        player.replaceCurrentItem(with: nil)
+        previews = [:]
+        try? FileManager.default.removeItem(at: previewDirectory)
     }
 }
