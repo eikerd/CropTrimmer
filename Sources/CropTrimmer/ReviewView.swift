@@ -89,11 +89,11 @@ struct ReviewView: View {
             // movie and the pair would read as a bug in the export. It shows the exported picture
             // alone rather than an invented comparison.
             let sourceImage: NSImage? = result.segments > 1 ? nil
-                : try await frame(url: result.sourceURL, time: result.actualStart + resultTime)
+                : try await frame(url: model.viewingURL(for: result.sourceURL), time: result.actualStart + resultTime)
             let outputImage = try await exported
             guard !Task.isCancelled, selected?.id == result.id else { return }
             originalImage = sourceImage; resultImage = outputImage
-            let asset = AVURLAsset(url: result.sourceURL)
+            let asset = AVURLAsset(url: model.viewingURL(for: result.sourceURL))
             let duration = try await asset.load(.duration)
             let tracks = try await asset.loadTracks(withMediaType: .video)
             if let track = tracks.first {
