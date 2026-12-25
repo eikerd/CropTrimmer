@@ -170,6 +170,10 @@ public actor MediaEngine {
         return result
     }
 
+    /// A damaged movie can log a line per bad frame and still convert well enough to watch, so a
+    /// preview tolerates far more diagnostics than the other jobs before giving up.
+    private static let previewErrorLimit: Int64 = 64_000_000
+
     /// Writes a version of `source` that AVFoundation can play, for the viewer only: exports still read
     /// the original. Timing, dimensions and orientation match it, so editor times and crops carry over.
     /// Tries the cheapest route first — H.264 in a foreign container only needs new packaging — then
@@ -186,10 +190,10 @@ public actor MediaEngine {
         for video in attempts {
             let output = directory.appendingPathComponent("preview-" + UUID().uuidString + ".mp4")
             do {
-                _ = try await run("ffmpeg", arguments: ["-hide_banner", "-loglevel", "fatal", "-nostdin", "-n", "-i", source.url.path,
+                _ = try await run("ffmpeg", arguments: ["-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", source.url.path,
                     "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1"] + video +
                     ["-af", "aresample=async=1", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart",
-                     "-progress", "pipe:1", "-nostats", "-f", "mp4", output.path], duration: source.duration) { value, _ in
+                     "-progress", "pipe:1", "-nostats", "-f", "mp4", output.path], duration: source.duration, errorLimit: Self.previewErrorLimit) { value, _ in
                     progress(value, "Preparing a preview macOS can play")
                 }
                 guard await NativeTimeline.isPlayable(output) else { throw MediaError.failed("macOS cannot play the converted preview.") }
@@ -549,7 +553,7 @@ public actor MediaEngine {
 
     /// File-backed stdout/stderr avoid pipe deadlocks. Polling yields the actor for cancellation,
     /// bounds diagnostics, and reads FFmpeg progress without blocking the main thread.
-    private func run(_ command: String, arguments: [String], duration: Double? = nil, outputLimit: Int = 16_000_000,
+    private func run(_ command: String, arguments: [String], duration: Double? = nil, outputLimit: Int = 16_000_000, errorLimit: Int64 = 2_000_000,
                      progress: @escaping @Sendable (Double, String) -> Void = { _, _ in }) async throws -> Data {
         try Task.checkCancellation()
         let token = cancellation
@@ -579,7 +583,7 @@ public actor MediaEngine {
             }
             let size = (try? SourceIdentity(url: stdout).size) ?? 0
             let errorSize = (try? SourceIdentity(url: stderr).size) ?? 0
-            if size > outputLimit || errorSize > 2_000_000 { exceeded = true }
+            if size > outputLimit || errorSize > errorLimit { exceeded = true }
             // Progress lines are appended, so only the tail is read; a full re-read every poll
             // would grow quadratically over a long export.
             if let duration, duration > 0, size < outputLimit, let data = try? tail(of: stdout, size: size, bytes: 4_096) {
@@ -597,7 +601,7 @@ public actor MediaEngine {
         // A process can exit between polls, so the limit is enforced once more on the final files.
         let finalSize = (try? SourceIdentity(url: stdout).size) ?? 0
         let finalErrorSize = (try? SourceIdentity(url: stderr).size) ?? 0
-        if finalSize > outputLimit || finalErrorSize > 2_000_000 { exceeded = true }
+        if finalSize > outputLimit || finalErrorSize > errorLimit { exceeded = true }
         if exceeded { throw MediaError.failed("Media inspection exceeded its bounded output limit. Choose Accurate trim or a different source.") }
         guard process.terminationStatus == 0 else {
             let diagnostics = (try? Data(contentsOf: stderr)).map { String(decoding: $0.suffix(6_000), as: UTF8.self) } ?? ""

@@ -485,6 +485,7 @@ final class EditorModel: ObservableObject {
             } catch {
                 guard generation == requestedGeneration else { return }
                 isBusy = false; resumeAfterOpening = false
+                discardUnneededPreviews()
                 if error is CancellationError || (error as? MediaError)?.errorDescription == MediaError.cancelled.errorDescription {
                     status = snapshot == nil ? "Opening cancelled" : "Renamed to \(url.lastPathComponent) · reload cancelled"
                 }
@@ -500,12 +501,11 @@ final class EditorModel: ObservableObject {
     func viewingURL(for url: URL) -> URL { previews[url]?.url ?? url }
 
     private func playableURL(for source: MediaSource, generation requested: UUID) async throws -> URL {
+        discardUnneededPreviews(keeping: source.url)
         if let preview = previews[source.url] {
             if preview.identity == source.identity { return preview.url }
             discardPreview(for: source.url)
         }
-        // Stand-ins are full-length movies, so only those the Exports sheet still compares against stay.
-        for url in Array(previews.keys) where !results.contains(where: { $0.sourceURL == url }) { discardPreview(for: url) }
         if await NativeTimeline.isPlayable(source.url) { return source.url }
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: previewDirectory, withIntermediateDirectories: true)
@@ -519,6 +519,14 @@ final class EditorModel: ObservableObject {
         }
         previews[source.url] = (source.identity, preview)
         return preview
+    }
+
+    /// Stand-ins are full-length movies, so only the one being opened and those the Exports sheet
+    /// still compares against stay on disk.
+    private func discardUnneededPreviews(keeping opening: URL? = nil) {
+        for url in Array(previews.keys) where url != opening && !results.contains(where: { $0.sourceURL == url }) {
+            discardPreview(for: url)
+        }
     }
 
     private func discardPreview(for url: URL) {

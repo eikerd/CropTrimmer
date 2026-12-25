@@ -79,6 +79,16 @@ final class PreviewFallbackTests: XCTestCase {
         try await waitUntil { !model.isBusy && model.source?.videoCodec == "h264" }
         XCTAssertEqual(try viewedFile(model).lastPathComponent, "Other.mp4", "a playable movie is viewed directly")
         XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
+
+        // Going back to the exported movie reuses its preview and drops the unexported one's.
+        model.open(try fixture("Third.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 2))
+        try await waitUntil { !model.isBusy }
+        let third = try viewedFile(model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: third.path))
+        model.open(directory.appendingPathComponent("Renamed.wmv"))
+        try await waitUntil { !model.isBusy }
+        XCTAssertEqual(try viewedFile(model), preview)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: third.path))
         model.shutdown()
         XCTAssertFalse(FileManager.default.fileExists(atPath: preview.deletingLastPathComponent().path))
     }
@@ -95,6 +105,30 @@ final class PreviewFallbackTests: XCTestCase {
         model.open(try fixture("Two.mp4", ["-c:v", "libx264", "-c:a", "aac"], seconds: 2))
         try await waitUntil { !model.isBusy }
         XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
+    }
+
+    @MainActor
+    func testCancellingAReopenDeletesThePreviewNothingUses() async throws {
+        _ = NSApplication.shared
+        let url = try fixture("One.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 2)
+        let model = EditorModel()
+        defer { model.shutdown() }
+        model.open(url)
+        try await waitUntil { !model.isBusy }
+        let preview = try viewedFile(model)
+        model.open(url); model.cancel()
+        try await waitUntil { !model.isBusy }
+        XCTAssertNil(model.source)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
+    }
+
+    func testAFailedPreviewSaysWhy() async throws {
+        let engine = MediaEngine()
+        let source = try await engine.inspect(fixture("One.avi", ["-c:v", "mpeg4", "-c:a", "mp3"], seconds: 1))
+        do {
+            _ = try await engine.makePreview(of: source, in: directory.appendingPathComponent("missing")) { _, _ in }
+            XCTFail("a preview cannot be written into a missing folder")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("No such file or directory"), error.localizedDescription) }
     }
 
     @MainActor
