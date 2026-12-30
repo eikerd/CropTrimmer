@@ -270,8 +270,20 @@ public actor MediaEngine {
               output.audioCount == (request.hasAudio ? 1 : 0) else {
             throw MediaError.failed("The joined movie's streams or dimensions do not match the frame that was chosen.")
         }
-        // Each join lands on the output frame grid, so allow one frame per segment for the rounding.
-        guard abs(output.duration - request.expectedDuration) <= max(0.25, Double(request.segments.count) / rate) else {
+        // The concat filter gives each segment the room its longest stream needs. A slowed loop's picture
+        // starts late and ends early inside its sound, by a slow frame at each end, so adding up picture
+        // lengths falls short by more with every slow loop; whole extents are what the join lays end to end.
+        var extents: [Extent] = []
+        for segment in request.segments { extents.append(try await extent(of: segment)) }
+        let joined = try await extent(of: temporaryURL)
+        let length = extents.map(\.end).reduce(0, +)
+        let expected = Extent(videoStart: extents[0].videoStart,
+                              videoEnd: length - (extents[extents.count - 1].end - extents[extents.count - 1].videoEnd), end: length, frame: 0)
+        // Each join lands on the output frame grid, and a container is only sure of its last frame to
+        // within that frame's length, so allow one of each segment's own frames: long ones when slowed.
+        let allowance = max(0.25, extents.map { max(1 / rate, $0.frame) }.reduce(0, +))
+        guard abs(joined.end - expected.end) <= allowance, abs(joined.videoStart - expected.videoStart) <= allowance,
+              abs(joined.videoEnd - expected.videoEnd) <= allowance else {
             throw MediaError.failed("The joined movie's length differs from the loops it was made of. Nothing was saved.")
         }
         let starts = output.duration <= 20 ? [0.0] : [0.0, max(0, output.duration - 3)]
@@ -288,6 +300,17 @@ public actor MediaEngine {
                             actualStart: 0, actualEnd: output.duration,
                             note: "\(request.segments.count) loops joined end to end, in timeline order, and re-encoded once into a \(request.width) x \(request.height) frame. Loops smaller than that frame are centred on black; none is cropped or stretched.",
                             segments: request.segments.count)
+    }
+
+    /// Where a movie's picture starts and ends, where its last stream ends, and how long one frame
+    /// lasts, on its own clock.
+    private struct Extent { let videoStart: Double; let videoEnd: Double; let end: Double; let frame: Double }
+    private func extent(of url: URL) async throws -> Extent {
+        let movie = try await inspect(url)
+        let format = try await probe(url)["format"] as? [String: Any] ?? [:]
+        let videoEnd = movie.startTime + movie.duration
+        let end = (number(format["start_time"]) ?? 0) + (number(format["duration"]) ?? 0)
+        return Extent(videoStart: movie.startTime, videoEnd: videoEnd, end: max(videoEnd, end), frame: movie.fps > 0 ? 1 / movie.fps : 0)
     }
 
     /// The filtergraph a join runs: every segment conformed to one frame, one pixel format, one

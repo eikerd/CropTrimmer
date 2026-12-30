@@ -93,4 +93,34 @@ final class JoinedPictureTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0, "ffmpeg failed: " + arguments.joined(separator: " "))
         return data
     }
+
+    /// Several slowed loops: each one's picture is a slow frame shorter than its sound at both ends,
+    /// and a check that added up picture lengths refused a perfectly good clip.
+    func testSlowLoopsWithSoundJoin() async throws {
+        try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: TestTools.ffmpeg))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("CropTrimmer-slow-join-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Slow.mp4")
+        let process = Process(); process.executableURL = URL(fileURLWithPath: TestTools.ffmpeg)
+        process.arguments = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                             "-t", "6", "-c:v", "libx264", "-g", "24", "-pix_fmt", "yuv420p", "-c:a", "aac", url.path]
+        process.standardError = FileHandle.nullDevice
+        try process.run(); process.waitUntilExit()
+        let engine = MediaEngine()
+        let source = try await engine.inspect(url)
+        var segments: [URL] = [], pictures = 0.0, asked = 0.0
+        for (index, start) in [1.02, 2.31, 3.47].enumerated() {
+            var edit = EditSettings(source: source); edit.start = start; edit.end = start + 0.6; edit.speed = 0.1
+            let segment = directory.appendingPathComponent("segment-\(index).mp4")
+            pictures += try await engine.export(plan: try await engine.plan(source: source, settings: edit), to: segment) { _, _ in }.duration
+            segments.append(segment); asked += edit.outputDuration
+        }
+        XCTAssertGreaterThan(asked - pictures, 0.25, "The fixture no longer has the shortfall this test is about")
+        let request = JoinRequest(segments: segments, width: 160, height: 120, quality: .smaller, expectedDuration: pictures,
+                                  settings: EditSettings(source: source), source: source)
+        let result = try await engine.join(request, to: directory.appendingPathComponent("joined.mp4")) { _, _ in }
+        XCTAssertEqual(result.segments, 3)
+        XCTAssertEqual(result.duration, asked, accuracy: 0.75, "One slow frame may be missing at either end")
+    }
 }
