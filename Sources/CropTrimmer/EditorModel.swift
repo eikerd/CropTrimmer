@@ -518,7 +518,9 @@ final class EditorModel: ObservableObject {
 
     /// Length, size and bytes of the original itself; a preview's sides can differ by a pixel.
     func originalDetails(for url: URL) async throws -> String {
-        let original = try await engine.inspect(url)
+        var original = try await engine.inspect(url)
+        // The same correction opening it makes, so the sheet and the editor agree on its length.
+        if let preview = previews[url] { original = original.ending(at: preview.duration) }
         return "\(timeLabel(original.duration)) · \(original.width) × \(original.height) · \(byteLabel(original.identity.size))"
     }
 
