@@ -113,8 +113,15 @@ public struct SourceColorDescription: Codable, Equatable, Sendable {
     public var isAmbiguous: Bool { [primaries, transfer, matrix, range].contains("unknown") || [primaries, transfer, matrix, range].contains("unspecified") }
 }
 public struct MediaSource: Identifiable, Sendable {
+    /// The same movie ending where its picture does. MKV, WebM and WMV report the timestamp their
+    /// content ends at, which overstates the length of one whose picture starts late.
+    public func ending(at pictureLength: Double) -> MediaSource {
+        guard pictureLength.isFinite, pictureLength > 0, pictureLength < duration else { return self }
+        var copy = self; copy.duration = pictureLength
+        return copy
+    }
     public let id: UUID; public let url: URL; public let identity: SourceIdentity
-    public let duration: Double; public let width: Int; public let height: Int
+    public private(set) var duration: Double; public let width: Int; public let height: Int
     public let encodedWidth: Int; public let encodedHeight: Int; public let rotation: Int
     public let fps: Double; public let videoCodec: String; public let audioCount: Int
     public let subtitleCount: Int; public let format: String; public let startTime: Double
