@@ -1229,8 +1229,9 @@ final class EditorModel: ObservableObject {
         pause()
         if let timeObserver { player.removeTimeObserver(timeObserver); self.timeObserver = nil }
         if let boundaryObserver { player.removeTimeObserver(boundaryObserver); self.boundaryObserver = nil }
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        // Removing a monitor releases it, so a second shutdown must not find it here again.
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         scopedURL?.stopAccessingSecurityScopedResource()
         player.replaceCurrentItem(with: nil)
         previews = [:]
