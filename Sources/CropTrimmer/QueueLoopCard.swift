@@ -11,9 +11,9 @@ struct QueueLoopCard: View {
     @State private var cropRevision = UUID()
     @State private var timeRevision = UUID()
 
-    /// "Selected" here is about how the card reads: while every loop is queued to play, they all
-    /// look selected. Actions that can only apply to one loop use `isTheSelectedLoop`.
-    private var selected: Bool { isTheSelectedLoop || model.playsAllLoops }
+    /// "Selected" here is about how the card reads: every card in a sequence, and none while the
+    /// original movie is up. Actions that can only apply to one loop use `isTheSelectedLoop`.
+    private var selected: Bool { model.isHighlighted(loop.id) }
     private var isTheSelectedLoop: Bool { model.loops.selectedID == loop.id }
     private var edit: EditSettings { model.loops.ranges.first { $0.id == loop.id }?.settings ?? loop.settings }
     private var locked: Bool { edit.cropAspectRatio != nil && edit.cropAspectRatio != .free }
@@ -45,9 +45,9 @@ struct QueueLoopCard: View {
     private var timeRow: some View {
         HStack(spacing: 4) {
             LoopColorSwatch(colorIndex: loop.colorIndex, number: number) { model.setLoopColor(loop.id, to: $0) }
-            Button { model.selectLoop(loop.id) } label: {
+            Button { model.clickLoop(loop.id, on: .queueTitle) } label: {
                 Text(String(format: "Loop %02d", number)).fontWeight(.semibold).fixedSize()
-            }.buttonStyle(.plain).help("Preview Loop \(number)")
+            }.buttonStyle(.plain).help("Click to work on Loop \(number) alone; double-click to play every loop as a sequence")
                 .accessibilityLabel("Select queue Loop \(number)")
             timeField("Start", label: "A", start: true)
             timeField("End", label: "B", start: false)

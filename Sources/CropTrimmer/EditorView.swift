@@ -66,17 +66,17 @@ struct EditorView: View {
     @ViewBuilder private var viewer: some View {
         if let source = model.source {
             GeometryReader { proxy in
-                let cropped = model.settings.cropEnabled && !model.cropAdjusting
-                let crop = model.settings.crop
+                let cropped = model.viewedSettings.cropEnabled && !model.cropAdjusting
+                let crop = model.viewedSettings.crop
                 // The loop's turned picture; the crop and its overlay are measured on it.
-                let picture = model.settings.pictureSize(of: source)
+                let picture = model.viewedSettings.pictureSize(of: source)
                 let width = CGFloat(cropped ? crop.width : picture.width)
                 let height = CGFloat(cropped ? crop.height : picture.height)
                 let scale = min(proxy.size.width / width, proxy.size.height / height)
                 ZStack {
                     Color.black
                     ZStack(alignment: .topLeading) {
-                        PlayerSurface(player: model.player, rotation: model.settings.rotation)
+                        PlayerSurface(player: model.player, rotation: model.viewedSettings.rotation)
                             .frame(width: CGFloat(picture.width) * scale, height: CGFloat(picture.height) * scale)
                             .offset(x: cropped ? -CGFloat(crop.x) * scale : 0, y: cropped ? -CGFloat(crop.y) * scale : 0)
                     }.frame(width: width * scale, height: height * scale, alignment: .topLeading).clipped()
@@ -106,13 +106,13 @@ struct EditorView: View {
             transportButton("Next loop", "forward.end") { model.selectAdjacentLoop(1) }
                 .disabled(!model.canSelectNextLoop)
             transportButton("Forward 5 seconds", "goforward.5") { model.jump(5) }
-            playbackModeButton
+            repeatButton
             Picker("Playback speed", selection: Binding(get: { model.speed }, set: model.setSpeed)) {
                 ForEach(EditSettings.speeds, id: \.self) { Text(EditSettings.speedLabel($0)).tag($0) }
             }.labelsHidden().fixedSize()
                 .help(model.speedIsRendered
                       ? "Speed of Loop \(model.selectedLoopNumber) — previewed and rendered into its export"
-                      : "Monitoring speed for the whole movie; nothing is rendered until a loop exists")
+                      : "Monitoring speed for the original movie; no loop or export uses it")
             Spacer(minLength: 8)
             // Fixed widths sum to under the 493 pt this row gets at the 820 pt minimum window; the timestamp
             // keeps its full width and the spacer absorbs any squeeze.
@@ -124,26 +124,23 @@ struct EditorView: View {
         }.disabled(model.source == nil || model.isBusy)
     }
 
-    /// VLC-style loop button: each click cycles the mode, the icon shows the current one, right-click picks directly.
-    private var playbackModeButton: some View {
-        Button { model.playbackMode = model.playbackMode.next } label: {
-            Image(systemName: modeSymbol(model.playbackMode)).frame(width: 32, height: 32).contentShape(Rectangle())
-                .foregroundStyle(model.playbackMode == .repeatSelection ? Color.accentColor : Color.primary)
+    /// Repeats whatever the timeline has highlighted. What plays is chosen there, by selecting it.
+    private var repeatButton: some View {
+        Button { model.repeats.toggle() } label: {
+            Image(systemName: "repeat").frame(width: 32, height: 32).contentShape(Rectangle())
+                .foregroundStyle(model.repeats ? Color.accentColor : Color.primary)
         }
         .buttonStyle(.plain)
-        .help("\(model.playbackMode.rawValue) — click for \(model.playbackMode.next.rawValue)")
-        .accessibilityLabel("Playback mode").accessibilityValue(model.playbackMode.rawValue)
-        .contextMenu {
-            Picker("Playback", selection: $model.playbackMode) { ForEach(PlaybackMode.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.inline)
-        }
+        .help(model.repeats ? "Repeat is on — click to play once" : "Repeat is off — click to repeat")
+        .accessibilityLabel("Repeat").accessibilityValue(model.repeats ? "On" : "Off")
     }
 
-    private func modeSymbol(_ mode: PlaybackMode) -> String {
-        switch mode {
-        case .repeatSelection: "repeat"
-        case .once: "arrow.right.to.line"
-        case .allLoops: "play.square.stack"
-        case .whole: "film"
+    /// Names what Play will play, matching the highlight above it.
+    private var modeLabel: String {
+        switch model.playbackMode {
+        case .original: "Original movie"
+        case .clip: "Loop \(model.selectedLoopNumber)"
+        case .sequence: "Sequence · Loop \(model.selectedLoopNumber) of \(model.loops.ranges.count)"
         }
     }
 
@@ -159,8 +156,8 @@ struct EditorView: View {
                 Text("Whole movie").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             ForEach(Array(model.loops.ranges.enumerated()), id: \.element.id) { index, loop in
-                let isSelected = loop.id == model.loops.selectedID || model.playsAllLoops
-                Button { model.selectLoop(loop.id) } label: {
+                let isSelected = model.isHighlighted(loop.id)
+                Button { model.clickLoop(loop.id, on: .number) } label: {
                     Text(String(index + 1)).fontWeight(.semibold).frame(width: 18)
                         .foregroundStyle(isSelected ? LoopColors.text(on: loop.colorIndex) : LoopColors.onDark(loop.colorIndex))
                 }
@@ -174,7 +171,7 @@ struct EditorView: View {
                 .help(model.loops.ranges.isEmpty ? "Add a \(Int(model.defaultLoopLength))-second loop starting at the playhead" : "Add a \(Int(model.defaultLoopLength))-second loop starting at the selected loop's B")
                 .accessibilityLabel("Add loop")
             Button(action: model.removeLoop) { Image(systemName: "trash") }
-                .disabled(model.loops.ranges.isEmpty)
+                .disabled(!model.canRemoveSelectedLoop)
                 .help("Delete selected loop").accessibilityLabel("Delete selected loop")
             Button(action: model.playAllLoops) { Image(systemName: "play.square.stack") }
                 .disabled(model.loops.ranges.isEmpty)
@@ -213,7 +210,8 @@ struct EditorView: View {
                     .help("Recall B · Shift-click to set B (O)")
             }
             Filmstrip(model: model).frame(height: CGFloat(max(1, model.loops.ranges.count)) * 24 + 66 + Filmstrip.markerBand).id(model.source?.id)
-            HStack { Text("00:00.000"); Spacer(); Text("Header moves loop · Filmstrip scrubs"); Spacer(); Text(timeLabel(model.source?.duration ?? 0)) }.font(.system(size: 12)).foregroundStyle(.secondary)
+            HStack { Text("00:00.000"); Spacer(); Text(modeLabel).foregroundStyle(model.playbackMode == .original ? Filmstrip.originalColor : Color.primary)
+                .help("Click a loop to play it alone · Double-click to play them all as a sequence · Click the filmstrip to play the original movie"); Spacer(); Text(timeLabel(model.source?.duration ?? 0)) }.font(.system(size: 12)).foregroundStyle(.secondary)
         }.disabled(model.source == nil || model.isBusy)
     }
 
@@ -359,7 +357,7 @@ struct EditorView: View {
                     .accessibilityLabel("Add queue loop")
                 Button(action: model.removeLoop) { Image(systemName: "trash") }
                     .help("Delete selected loop").accessibilityLabel("Delete selected queue loop")
-                    .disabled(model.loops.ranges.isEmpty)
+                    .disabled(!model.canRemoveSelectedLoop)
             }
             VStack(alignment: .leading, spacing: LoopPanel.spacing) {
                 ForEach(Array(model.loops.ranges.enumerated()), id: \.element.id) { index, loop in
@@ -393,7 +391,7 @@ struct EditorView: View {
             VStack(alignment: .leading, spacing: 12) {
                 switch colorTool {
                 case .auto:
-                    Button(action: model.suggestAutomaticColorCorrection) {
+                    Button { model.suggestAutomaticColorCorrection() } label: {
                         Label("Auto correct", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity)
                     }
@@ -458,21 +456,60 @@ private struct Filmstrip: View {
     @State private var handleOrigin: MovieLoop?
     private let pictureHeight: CGFloat = 62
     private var selectedColor: Int { model.loops.selected?.colorIndex ?? 0 }
+    private var isOriginal: Bool { model.playbackMode == .original }
+    /// Marks the original movie; the sequence uses the accent color and a loop its own.
+    static let originalColor = Color.orange
+    static let laneHeight: CGFloat = 20
+    static let laneSpacing: CGFloat = 4
     /// Room above the loop headers for the playhead's marker head.
     static let markerBand: CGFloat = 8
 
     var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            laneControls
+            tracks
+        }
+    }
+
+    /// The column left of the tracks: each lane's own controls, lined up with its lane.
+    private var laneControls: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: Self.laneSpacing) {
+                ForEach(Array(model.loops.ranges.enumerated()), id: \.element.id) { index, loop in
+                    LaneControls(model: model, loop: loop, number: index + 1)
+                }
+                if model.loops.ranges.isEmpty { Color.clear.frame(height: Self.laneHeight) }
+            }.padding(.top, Self.markerBand).padding(.bottom, 4)
+                .coordinateSpace(name: LaneControls.space)
+            Button(action: model.selectOriginal) {
+                Text("Original").font(.system(size: 12, weight: isOriginal ? .semibold : .regular))
+                    .foregroundStyle(isOriginal ? Self.originalColor : Color.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).frame(height: pictureHeight)
+            .help("Play the original movie, without any loop's edits")
+            .accessibilityAddTraits(isOriginal ? .isSelected : [])
+        }.frame(width: LaneControls.width)
+    }
+
+    private var tracks: some View {
         GeometryReader { geometry in
             let duration = max(model.source?.duration ?? 1, 0.001)
             let width = max(geometry.size.width, 1)
             let start = width * model.settings.start / duration
             let end = width * model.settings.end / duration
             VStack(spacing: 0) {
-                VStack(spacing: 4) {
+                VStack(spacing: Self.laneSpacing) {
                     ForEach(Array(model.loops.ranges.enumerated()), id: \.element.id) { index, loop in
                         LoopHeader(model: model, loop: loop, number: index + 1, timelineWidth: width, sourceDuration: duration)
                     }
-                    if model.loops.ranges.isEmpty { Color.clear.frame(height: 20) }
+                    if model.loops.ranges.isEmpty { Color.clear.frame(height: Self.laneHeight) }
+                }
+                .overlay {
+                    if model.playsAllLoops {
+                        RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: 2).padding(-3)
+                            .allowsHitTesting(false)
+                    }
                 }.padding(.top, Self.markerBand).padding(.bottom, 4)
 
                 ZStack(alignment: .leading) {
@@ -482,26 +519,31 @@ private struct Filmstrip: View {
                                 .frame(width: width / CGFloat(max(model.thumbnails.count, 1)), height: pictureHeight).clipped()
                         }
                     }.frame(width: width, height: pictureHeight).background(.black).clipped().allowsHitTesting(false)
-                    Color.black.opacity(0.55).frame(width: max(0, start)).allowsHitTesting(false)
-                    Color.black.opacity(0.55).frame(width: max(0, width - end)).offset(x: end).allowsHitTesting(false)
-                    // The Apple trim look: a thick rounded frame around the kept range, with the
-                    // grab ends drawn as part of it rather than as separate slivers.
-                    RoundedRectangle(cornerRadius: Self.handleRadius)
-                        .strokeBorder(LoopColors.fill(selectedColor), lineWidth: 3)
-                        .frame(width: max(Self.handleWidth * 2, end - start), height: pictureHeight)
-                        .offset(x: min(start, width - max(Self.handleWidth * 2, end - start)))
-                        .allowsHitTesting(false)
+                    if isOriginal {
+                        RoundedRectangle(cornerRadius: 4).strokeBorder(Self.originalColor, lineWidth: 3).allowsHitTesting(false)
+                    } else {
+                        Color.black.opacity(0.55).frame(width: max(0, start)).allowsHitTesting(false)
+                        Color.black.opacity(0.55).frame(width: max(0, width - end)).offset(x: end).allowsHitTesting(false)
+                        // The Apple trim look: a thick rounded frame around the kept range, with the
+                        // grab ends drawn as part of it rather than as separate slivers.
+                        RoundedRectangle(cornerRadius: Self.handleRadius)
+                            .strokeBorder(LoopColors.fill(selectedColor), lineWidth: 3)
+                            .frame(width: max(Self.handleWidth * 2, end - start), height: pictureHeight)
+                            .offset(x: min(start, width - max(Self.handleWidth * 2, end - start)))
+                            .allowsHitTesting(false)
+                    }
 
                     // Only the picture strip scrubs. Headers and endpoint handles
                     // own separate gestures; there is no parent drag recognizer.
                     Color.clear.contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                            model.pause()
-                            model.seek(max(0, min(duration, value.location.x / width * duration)))
-                        })
+                            model.scrub(to: max(0, min(duration, value.location.x / width * duration)))
+                        }.onEnded { _ in model.endScrub() })
                         .accessibilityLabel("Scrub movie")
-                    handle("Start", at: start, width: width, duration: duration, isStart: true, narrow: end - start < 24)
-                    handle("End", at: end, width: width, duration: duration, isStart: false, narrow: end - start < 24)
+                    if !isOriginal {
+                        handle("Start", at: start, width: width, duration: duration, isStart: true, narrow: end - start < 24)
+                        handle("End", at: end, width: width, duration: duration, isStart: false, narrow: end - start < 24)
+                    }
                 }.frame(height: pictureHeight)
                     .coordinateSpace(name: "filmstrip")
                     .accessibilityElement(children: .contain).accessibilityLabel("Movie timeline")
@@ -601,6 +643,55 @@ private struct Filmstrip: View {
 
 }
 
+/// One lane's controls: a grip that drags the loop up or down the queue, then duplicate, add below
+/// and delete.
+private struct LaneControls: View {
+    static let width: CGFloat = 92
+    static let space = "laneControls"
+    private static let pitch = Filmstrip.laneHeight + Filmstrip.laneSpacing
+    @ObservedObject var model: EditorModel
+    let loop: MovieLoop
+    let number: Int
+    /// The lane the drag began in; its target is measured from there, so live reordering cannot drift.
+    @State private var dragOrigin: Int?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "line.3.horizontal").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(dragOrigin == nil ? LoopColors.onDark(loop.colorIndex) : Color.white)
+                .frame(width: 24, height: Filmstrip.laneHeight).contentShape(Rectangle())
+                .onHover { inside in if inside { NSCursor.openHand.push() } else { NSCursor.pop() } }
+                .gesture(reorderGesture)
+                .help("Drag up or down to reorder Loop \(number)")
+                .accessibilityElement()
+                .accessibilityLabel("Reorder Loop \(number)").accessibilityValue("\(number) of \(model.loops.ranges.count)")
+                .accessibilityAdjustableAction { model.reorderLoop(loop.id, to: number - 1 + ($0 == .increment ? 1 : -1)) }
+            button("Duplicate Loop \(number)", "plus.square.on.square") { model.duplicateLoop(loop.id) }
+            button("Add a loop below Loop \(number)", "plus") { model.addLoop(below: loop.id) }
+            button("Delete Loop \(number)", "trash") { model.removeLoop(loop.id) }
+        }
+        .frame(width: Self.width, height: Filmstrip.laneHeight)
+        .background(LoopColors.fill(loop.colorIndex).opacity(dragOrigin == nil ? 0 : 0.35), in: RoundedRectangle(cornerRadius: 3))
+    }
+
+    private func button(_ label: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12)).frame(width: 20, height: Filmstrip.laneHeight).contentShape(Rectangle())
+        }.buttonStyle(.plain).foregroundStyle(.secondary).help(label).accessibilityLabel(label)
+    }
+
+    private var reorderGesture: some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                let origin = dragOrigin ?? number - 1
+                dragOrigin = origin
+                let target = origin + Int((value.translation.height / Self.pitch).rounded())
+                withAnimation(.easeOut(duration: 0.12)) { model.reorderLoop(loop.id, to: target) }
+            }
+            .onEnded { _ in dragOrigin = nil }
+    }
+}
+
 private struct LoopHeader: View {
     @ObservedObject var model: EditorModel
     let loop: MovieLoop
@@ -609,7 +700,9 @@ private struct LoopHeader: View {
     let sourceDuration: Double
     @State private var dragOrigin: MovieLoop?
     @FocusState private var focused: Bool
-    private var selected: Bool { model.loops.selectedID == loop.id || model.playsAllLoops }
+    private var selected: Bool { model.isHighlighted(loop.id) }
+    /// Keyboard focus, and its white outline, belongs only to a loop being worked on by itself.
+    private var isTheClip: Bool { model.playbackMode == .clip && model.loops.selectedID == loop.id }
 
     /// The drawn bar spans exactly A…B, so loops chained end to end sit flush on the timeline.
     private var spanWidth: CGFloat { min(timelineWidth, max(2, timelineWidth * CGFloat(loop.duration / sourceDuration))) }
@@ -624,9 +717,16 @@ private struct LoopHeader: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.035)).allowsHitTesting(false)
+            RoundedRectangle(cornerRadius: 3).fill(selected ? LoopColors.fill(loop.colorIndex).opacity(0.22) : Color.white.opacity(0.035))
+                .overlay {
+                    if selected, !model.playsAllLoops {
+                        RoundedRectangle(cornerRadius: 3).strokeBorder(LoopColors.onDark(loop.colorIndex), lineWidth: 1.5)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { model.clickLoop(loop.id, on: .lane) }
             interactiveHeader.offset(x: barLeft)
-        }.frame(height: 20).coordinateSpace(name: "loopHeaders")
+        }.frame(height: Filmstrip.laneHeight).coordinateSpace(name: "loopHeaders")
     }
 
     private var headerLabel: some View {
@@ -651,8 +751,9 @@ private struct LoopHeader: View {
         headerLabel
             .gesture(moveGesture)
             .focusable().focused($focused)
-            .onChange(of: model.loops.selectedID) { _, id in focused = id == loop.id }
-            .onAppear { focused = model.loops.selectedID == loop.id }
+            .onChange(of: model.loops.selectedID) { focused = isTheClip }
+            .onChange(of: model.playbackMode) { focused = isTheClip }
+            .onAppear { focused = isTheClip }
             .onChange(of: focused) { _, isFocused in model.setLoopHeaderFocused(loop.id, focused: isFocused) }
             .onDisappear { model.setLoopHeaderFocused(loop.id, focused: false) }
     }
@@ -663,12 +764,17 @@ private struct LoopHeader: View {
             .onKeyPress(.rightArrow, phases: .down) { press in moveByKeyboard(press.modifiers.contains(.shift) ? 1 : 0.1); return .handled }
             .onKeyPress(keys: [.delete, .deleteForward], phases: .down) { _ in model.removeLoop(loop.id); return .handled }
             .contextMenu {
+                Button("Duplicate Loop \(number)", systemImage: "plus.square.on.square") { model.duplicateLoop(loop.id) }
+                Button("Add Loop Below", systemImage: "plus") { model.addLoop(below: loop.id) }
+                Button("Move Up", systemImage: "arrow.up") { model.reorderLoop(loop.id, to: number - 2) }.disabled(number == 1)
+                Button("Move Down", systemImage: "arrow.down") { model.reorderLoop(loop.id, to: number) }.disabled(number == model.loops.ranges.count)
+                Divider()
                 Button("Delete Loop \(number)", systemImage: "trash", role: .destructive) { model.removeLoop(loop.id) }
             }
             .accessibilityLabel("Move Loop \(number)")
             .accessibilityValue("\(timeLabel(loop.start)) to \(timeLabel(loop.end)), \(timeLabel(loop.duration)) long" + (selected ? ", selected" : ""))
             .accessibilityAdjustableAction { direction in moveByKeyboard(direction == .increment ? 0.1 : -0.1) }
-            .help("Drag this header to move the whole loop; it snaps to the other loops' edges, the playhead and the movie's ends, marked by a dashed guide. With this header focused: arrow keys move it 0.1s, Shift-arrow 1s, Delete removes it. Click elsewhere first and the arrow keys move the playhead instead. Drag the filmstrip below to scrub.")
+            .help("Click to work on this loop alone; double-click to select every loop and play them as a sequence. Drag this header to move the whole loop; it snaps to the other loops' edges, the playhead and the movie's ends, marked by a dashed guide. With this header focused: arrow keys move it 0.1s, Shift-arrow 1s, Delete removes it. Click elsewhere first and the arrow keys move the playhead instead. Drag the filmstrip below to scrub.")
     }
 
     private var moveGesture: some Gesture {
@@ -685,7 +791,7 @@ private struct LoopHeader: View {
             }
             .onEnded { value in
                 dragOrigin = nil; model.endLoopDrag()
-                if value.translation.width == 0 && value.translation.height == 0 { model.selectLoop(loop.id) }
+                if value.translation.width == 0 && value.translation.height == 0 { model.clickLoop(loop.id, on: .lane) }
             }
     }
 

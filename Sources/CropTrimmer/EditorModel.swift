@@ -41,16 +41,38 @@ final class EditorModel: ObservableObject {
     var selectedLoopNumber: Int { (loops.ranges.firstIndex { $0.id == loops.selectedID } ?? 0) + 1 }
     @Published var position: Double = 0
     @Published var isPlaying = false
-    @Published var playbackMode: PlaybackMode = .repeatSelection { didSet { updateBoundaryObserver() } }
-    /// Speed belongs to the loop, so previewing and exporting agree. With no loop selected the
-    /// movie plays whole, and the same control sets a monitoring speed that nothing renders.
+    /// What Play plays. It follows what was last picked on the timeline: a loop, all of them, or the
+    /// filmstrip. The selected loop survives a trip through `.original`, so I and O still know whose A and B to set.
+    @Published private(set) var playbackMode: PlaybackMode = .original {
+        didSet {
+            guard playbackMode != oldValue else { return }
+            applyRate(); updateBoundaryObserver(); refreshColorPreview(for: generation)
+        }
+    }
+    /// Whether playback starts over when it reaches the end of whatever `playbackMode` plays.
+    @Published var repeats = true
+    /// The edits the viewer shows: the selected loop's, or none at all for the original movie.
+    var viewedSettings: EditSettings {
+        guard playbackMode == .original, let source else { return settings }
+        return EditSettings(source: source)
+    }
+    /// True for every loop the current mode plays, which is what the timeline and queue highlight.
+    func isHighlighted(_ id: UUID) -> Bool {
+        switch playbackMode {
+        case .original: false
+        case .sequence: true
+        case .clip: loops.selectedID == id
+        }
+    }
+    /// Speed belongs to the loop, so previewing and exporting agree. The original movie has none,
+    /// and the same control sets a monitoring speed that nothing renders.
     @Published private(set) var monitorSpeed: Double = 1
-    var speed: Double { loops.selected?.settings.speed ?? monitorSpeed }
-    var speedIsRendered: Bool { loops.selected != nil }
+    var speed: Double { speedIsRendered ? settings.speed : monitorSpeed }
+    var speedIsRendered: Bool { playbackMode != .original && loops.selected != nil }
 
     func setSpeed(_ value: Double) {
         guard !isBusy, !showReview, EditSettings.speeds.contains(where: { abs($0 - value) < 0.000001 }) else { return }
-        if let id = loops.selectedID, var edit = loops.ranges.first(where: { $0.id == id })?.settings {
+        if speedIsRendered, let id = loops.selectedID, var edit = loops.ranges.first(where: { $0.id == id })?.settings {
             edit.speed = value
             keepingPlayback {
                 if let reason = updateLoop(id: id, settings: edit) { status = reason }
@@ -158,11 +180,7 @@ final class EditorModel: ObservableObject {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else { return }
-                switch self.playbackMode {
-                case .repeatSelection: self.loopSelection()
-                case .allLoops: self.advanceToNextLoop()
-                default: self.pause()
-                }
+                self.reachedEnd()
             }
         }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -252,33 +270,44 @@ final class EditorModel: ObservableObject {
         }
     }
 
-    func suggestAutomaticColorCorrection() {
+    /// The loop whose own Auto button is being worked on, so its card can show progress.
+    @Published private(set) var autoColorLoopID: UUID?
+
+    /// Corrects one loop's color from a frame in its middle; the selected loop when none is named.
+    func suggestAutomaticColorCorrection(for id: UUID? = nil) {
         guard !isBusy, !showReview, !isSuggestingColor, let source,
-              let loop = loops.selected else { return }
+              let target = id ?? loops.selectedID,
+              let index = loops.ranges.firstIndex(where: { $0.id == target }) else { return }
+        let loop = loops.ranges[index]
+        let name = "Loop \(index + 1)"
         let requestedGeneration = generation
         let loopID = loop.id
         let sampledTime = loop.start + loop.duration / 2
         // The samplers take asset time; editor time counts from the first picture.
         let origin = playbackOrigin
         let frames = viewingURL(for: source.url)
-        isSuggestingColor = true
-        status = "Analyzing a representative frame…"
+        isSuggestingColor = true; autoColorLoopID = loopID
+        status = "\(name): analyzing a representative frame…"
         colorSuggestionTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.isSuggestingColor = false; self.colorSuggestionTask = nil }
+            defer { self.isSuggestingColor = false; self.autoColorLoopID = nil; self.colorSuggestionTask = nil }
             do {
                 let suggestion = try await Task.detached(priority: .userInitiated) {
                     try await AutomaticColorSuggestion.suggest(url: frames, time: sampledTime + origin)
                 }.value
                 try Task.checkCancellation()
-                guard self.generation == requestedGeneration,
-                      self.loops.selectedID == loopID,
-                      self.loops.ranges.first(where: { $0.id == loopID })?.settings == loop.settings else { return }
+                guard self.generation == requestedGeneration else { return }
+                // It may have been moved in the queue meanwhile, which renumbers it.
+                let name = self.loops.ranges.firstIndex { $0.id == loopID }.map { "Loop \($0 + 1)" } ?? name
+                guard self.loops.ranges.first(where: { $0.id == loopID })?.settings == loop.settings else {
+                    self.status = "\(name) changed while it was being analyzed; try again"
+                    return
+                }
                 var next = loop.settings
                 next.color = ColorSettings(enabled: true, baseLUT: suggestion.fit.lut)
                 guard self.updateLoop(id: loopID, settings: next) == nil else { return }
                 let errorLabel = String(format: "%.3f", suggestion.fit.meanError)
-                self.status = "Automatic correction suggested · \(suggestion.sampleCount) samples · mean error \(errorLabel)"
+                self.status = "\(name): automatic correction applied · \(suggestion.sampleCount) samples · mean error \(errorLabel)"
             } catch is CancellationError {
                 self.status = "Automatic correction cancelled"
             } catch {
@@ -491,6 +520,7 @@ final class EditorModel: ObservableObject {
                 loops = snapshot?.loops ?? MovieLoops(sourceDuration: inspected.duration, withFirstLoop: false)
                 settings = loops.selected?.settings ?? EditSettings(source: inspected)
                 isResetting = false
+                if loops.ranges.isEmpty { playbackMode = .original }
                 player.replaceCurrentItem(with: AVPlayerItem(asset: asset))
                 seek(snapshot?.position ?? 0)
                 refreshColorPreview(for: requestedGeneration)
@@ -582,7 +612,7 @@ final class EditorModel: ObservableObject {
         colorPreviewTask?.cancel()
         guard let item = player.currentItem else { return }
         let asset = item.asset
-        let correction = settings.color
+        let correction = viewedSettings.color
         let capturedPosition = position
         let capturedRevision = playbackRevision
         guard !correction.isIdentity else {
@@ -646,12 +676,21 @@ final class EditorModel: ObservableObject {
         let seconds = max(0, min(source.duration, seconds))
         playbackRevision &+= 1
         position = seconds
-        player.seek(to: CMTime(seconds: seconds + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
+        let revision = playbackRevision
+        seekUnderWay = revision
+        player.seek(to: CMTime(seconds: seconds + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekUnderWay == revision else { return }
+                self.seekUnderWay = nil
+            }
+        }
     }
+    /// The latest seek still on its way, by the revision it was made at.
+    private var seekUnderWay: UInt64?
     func pause() { wantsPlayback = false; playbackRevision &+= 1; player.pause(); isPlaying = false }
     func togglePlayback() {
         guard source != nil, !isBusy, !showReview else { return }
-        cropAdjusting = false
+        cropAdjusting = false; scrubResumes = nil
         if wantsPlayback { pause(); return }
         resumePlayback()
     }
@@ -666,11 +705,69 @@ final class EditorModel: ObservableObject {
 
     private func resumePlayback() {
         guard let source, !isBusy, !showReview, !cropAdjusting else { return }
+        // A sequence that has played out starts over from its first loop, not from its last.
+        if playbackMode == .sequence, !canSelectNextLoop, position >= settings.end - 0.001, let first = loops.ranges.first {
+            activateLoop(first.id)
+        }
         if playbackMode.followsLoop && (position < settings.start || position >= settings.end - 0.001) { seek(settings.start) }
         else if position >= source.duration - 0.001 { seek(0) }
         wantsPlayback = true; player.defaultRate = Float(speed); player.play(); player.rate = Float(speed); isPlaying = true
     }
-    func stop() { guard !isBusy, !showReview else { return }; cropAdjusting = false; pause(); seek(playbackMode == .whole ? 0 : settings.start) }
+    func stop() {
+        guard !isBusy, !showReview else { return }
+        cropAdjusting = false; scrubResumes = nil; pause()
+        if playbackMode == .sequence, let first = loops.ranges.first { activateLoop(first.id) }
+        else { seek(playbackMode == .original ? 0 : settings.start) }
+    }
+
+    /// Whether the movie was playing when a scrub began, and nil when no scrub is under way.
+    private var scrubResumes: Bool?
+
+    /// The filmstrip is the original movie, so touching it selects the original.
+    func scrub(to seconds: Double) {
+        guard !isBusy, !showReview, source != nil else { return }
+        lastLoopClick = nil
+        // Scrubbing under an open crop checks its framing, so the crop and its loop stay.
+        if cropAdjusting { pause(); seek(seconds); return }
+        if scrubResumes == nil { scrubResumes = wantsPlayback }
+        pause(); playbackMode = .original; seek(seconds)
+    }
+
+    func endScrub() {
+        let resume = scrubResumes == true
+        scrubResumes = nil
+        if resume { resumePlayback() }
+    }
+
+    /// The original movie, from wherever the playhead is. Unlike a scrub, this finishes an open crop.
+    func selectOriginal() {
+        guard !isBusy, !showReview, source != nil else { return }
+        cropAdjusting = false
+        scrub(to: position); endScrub()
+    }
+
+    /// Every loop at once: the sequence, from the top.
+    func selectAllLoops() {
+        guard !isBusy, !showReview, source != nil, let first = loops.ranges.first else { return }
+        keepingPlayback { pause(); playbackMode = .sequence; activateLoop(first.id) }
+    }
+
+    /// The places a loop can be clicked. A double-click is two clicks on the same one.
+    enum LoopControl { case number, lane, queueTitle }
+    private var lastLoopClick: (id: UUID, control: LoopControl, time: TimeInterval)?
+
+    /// One click works on that loop alone; a second within the double-click interval selects them all.
+    func clickLoop(_ id: UUID, on control: LoopControl, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if let last = lastLoopClick, last.id == id, last.control == control, time - last.time <= NSEvent.doubleClickInterval {
+            lastLoopClick = nil; selectAllLoops()
+        } else {
+            lastLoopClick = (id, control, time); selectLoop(id)
+        }
+    }
+
+    /// Editing the selected loop from the original movie goes back to that loop, so what changed is
+    /// what is highlighted.
+    private func returnToClip() { if playbackMode == .original, !loops.ranges.isEmpty { playbackMode = .clip } }
     func step(_ direction: Int) {
         guard !isBusy, !showReview else { return }
         cropAdjusting = false; pause()
@@ -686,17 +783,25 @@ final class EditorModel: ObservableObject {
         // With no loop yet, I marks the first one's A at the playhead, exactly as + does.
         guard !loops.ranges.isEmpty else { addLoop(); return }
         guard !isBusy, position < settings.end else { status = "Start must be before the end."; return }
-        settings.start = position
+        keepingPlayback { settings.start = position; returnToClip() }
     }
     func setEnd() {
         // Unlike I, O cannot open a loop on its own: B alone says where a range ends, not where
         // it starts, so there is nothing sensible to create from a single press.
         guard !loops.ranges.isEmpty else { status = "Add a loop with + first."; return }
         guard !isBusy, position > settings.start, let source else { status = "End must be after the start."; return }
-        settings.end = min(position, source.duration)
+        keepingPlayback { settings.end = min(position, source.duration); returnToClip() }
     }
-    func resetRange() { guard !isBusy, let source, !loops.ranges.isEmpty else { return }; timeInputErrors = [:]; timeInputRevision = UUID(); settings.start = 0; settings.end = source.duration }
+    func resetRange() { guard !isBusy, let source, !loops.ranges.isEmpty else { return }; timeInputErrors = [:]; timeInputRevision = UUID(); settings.start = 0; settings.end = source.duration; returnToClip() }
+
+    /// Picks one loop to work on, which is also what clip mode plays.
     func selectLoop(_ id: UUID, seekToStart: Bool = true) {
+        guard !isBusy, !showReview, source != nil, loops.ranges.contains(where: { $0.id == id }) else { return }
+        keepingPlayback { pause(); playbackMode = .clip; activateLoop(id, seekToStart: seekToStart) }
+    }
+
+    /// Makes a loop the current one without touching the mode, so a sequence can step through its loops.
+    private func activateLoop(_ id: UUID, seekToStart: Bool = true) {
         guard !isBusy, !showReview, source != nil, loops.ranges.contains(where: { $0.id == id }) else { return }
         keepingPlayback {
             pause()
@@ -735,9 +840,9 @@ final class EditorModel: ObservableObject {
         let destination = index + direction
         guard loops.ranges.indices.contains(destination) else { return }
         keepingPlayback {
-            selectLoop(loops.ranges[destination].id)
-            // Loop navigation always gives transport a selection-based context.
-            if playbackMode == .whole { playbackMode = .repeatSelection }
+            // Stepping moves through a running sequence; from the original movie it picks a loop.
+            pause(); returnToClip()
+            activateLoop(loops.ranges[destination].id)
         }
     }
 
@@ -746,9 +851,42 @@ final class EditorModel: ObservableObject {
         keepingPlayback {
             pause()
             guard loops.add(length: defaultLoopLength, at: position, settings: EditSettings(source: source)) else { return }
-            clearInputDrafts(); applySelectedLoop(); seek(settings.start)
+            showNewLoop()
         }
     }
+
+    /// A new default-length loop directly under this one, starting at its B.
+    func addLoop(below id: UUID) {
+        guard !isBusy, !showReview, let source else { return }
+        keepingPlayback {
+            pause()
+            guard loops.add(length: defaultLoopLength, at: position, settings: EditSettings(source: source), below: id) else { return }
+            showNewLoop()
+        }
+    }
+
+    func duplicateLoop(_ id: UUID) {
+        guard !isBusy, !showReview, source != nil else { return }
+        keepingPlayback {
+            pause()
+            guard loops.duplicate(id) else { return }
+            showNewLoop()
+        }
+    }
+
+    private func showNewLoop() {
+        playbackMode = .clip
+        clearInputDrafts(); applySelectedLoop(); seek(settings.start)
+    }
+
+    /// Queue order is play and export order. Selection, playhead and playback carry on untouched.
+    func reorderLoop(_ id: UUID, to index: Int) {
+        guard !isBusy, !showReview else { return }
+        loops.reorder(id, to: index)
+    }
+
+    /// Nothing is highlighted while the original movie is, so there is nothing for "delete selected" to mean.
+    var canRemoveSelectedLoop: Bool { playbackMode != .original && loops.selected != nil }
 
     /// Deletes any loop, not just the selected one; the trash buttons on queue cards and loop bars call this.
     /// Deleting an unselected loop leaves the selection, the playhead and playback alone.
@@ -769,9 +907,10 @@ final class EditorModel: ObservableObject {
             if let removedID { queueInputErrors[removedID] = nil; queueEstimates[removedID] = nil }
             let selectedID = loops.selectedID
             let cached = selectedID.flatMap { queueEstimates[$0] }
+            if selectedID == nil { playbackMode = .original }
             clearInputDrafts(); applySelectedLoop()
-            // Deleting the last loop leaves the bare movie; the playhead stays where it is.
-            if selectedID != nil { seek(settings.start) }
+            // The original movie, the bare one after the last loop goes included, keeps its playhead.
+            if playbackMode != .original { seek(settings.start) }
             if let selectedID { queueEstimates[selectedID] = cached; estimates = cached ?? [:] }
         }
     }
@@ -785,7 +924,7 @@ final class EditorModel: ObservableObject {
         guard !isBusy, !showReview, source != nil, seconds == 5 || seconds == 10 else { return }
         keepingPlayback {
             pause(); defaultLoopLength = seconds
-            loops.resizeSelected(to: seconds)
+            loops.resizeSelected(to: seconds); returnToClip()
             clearInputDrafts(); applySelectedLoop()
         }
     }
@@ -882,7 +1021,7 @@ final class EditorModel: ObservableObject {
         setCropAspectRatio(locked ? .free : (settings.lastLockedCropAspectRatio ?? .original))
     }
 
-    func beginCrop() { guard !isBusy, !loops.ranges.isEmpty else { return }; pause(); settings.cropEnabled = true; cropAdjusting = true }
+    func beginCrop() { guard !isBusy, !loops.ranges.isEmpty else { return }; pause(); playbackMode = .clip; settings.cropEnabled = true; cropAdjusting = true }
     func doneCrop() { pause(); cropAdjusting = false }
     func resetCrop() {
         guard !isBusy, let source else { return }
@@ -897,54 +1036,54 @@ final class EditorModel: ObservableObject {
         boundaryObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: CMTime(seconds: settings.end + playbackOrigin, preferredTimescale: 60000))], queue: .main) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.wantsPlayback else { return }
-                switch self.playbackMode {
-                case .repeatSelection: self.loopSelection()
-                case .allLoops: self.advanceToNextLoop()
-                default: self.pause(); self.seek(self.settings.end)
-                }
+                self.reachedEnd()
             }
         }
     }
     /// True while every loop is queued to play, which is also when they all read as selected.
-    var playsAllLoops: Bool { playbackMode == .allLoops && !loops.ranges.isEmpty }
+    var playsAllLoops: Bool { playbackMode == .sequence && !loops.ranges.isEmpty }
 
-    /// Turns on all-loops playback and starts at the first loop. The button beside the chips.
+    /// Selects the sequence and starts it. The button beside the chips.
     func playAllLoops() {
         guard !isBusy, !showReview, source != nil, !loops.ranges.isEmpty else { return }
-        playbackMode = .allLoops
-        if let first = loops.ranges.first { selectLoop(first.id, seekToStart: true) }
+        selectAllLoops()
         if !wantsPlayback { togglePlayback() }
     }
 
-    /// The next loop in timeline order, wrapping at the end. Selecting it applies its own
+    /// Playback ran into B, or into the end of the movie.
+    private func reachedEnd() {
+        // A loop that ends with the movie is reported by both observers. The first report moves the
+        // playhead, so one that arrives before it has landed is about where it was.
+        guard wantsPlayback, seekUnderWay == nil else { return }
+        switch playbackMode {
+        case .sequence where canSelectNextLoop || (repeats && loops.ranges.count > 1): advanceToNextLoop()
+        case .clip, .sequence:
+            if repeats { restart(from: settings.start) } else { pause(); seek(settings.end) }
+        case .original:
+            if repeats { restart(from: 0) } else { pause() }
+        }
+    }
+
+    /// The next loop in queue order, wrapping at the end. Activating it applies its own
     /// settings — speed included — and playback carries straight on into it.
     private func advanceToNextLoop() {
-        guard playbackMode == .allLoops else { return }
-        guard !loops.ranges.isEmpty else {
-            // Nothing left to rotate through: stop cleanly instead of leaving wantsPlayback true
-            // against a player that has already come to a halt, which needs two clicks to restart.
-            playbackMode = .whole
-            pause()
-            return
-        }
-        guard !looping, wantsPlayback, !isBusy, !cropAdjusting, !showReview, source != nil else { return }
+        guard !looping, !isBusy, !cropAdjusting, !showReview, source != nil else { return }
         let index = loops.ranges.firstIndex { $0.id == loops.selectedID } ?? 0
-        let next = loops.ranges[(index + 1) % loops.ranges.count]
         looping = true
-        selectLoop(next.id, seekToStart: true)
+        activateLoop(loops.ranges[(index + 1) % loops.ranges.count].id)
         looping = false
         if wantsPlayback { player.play(); player.rate = Float(speed); isPlaying = true }
     }
 
-    private func loopSelection() {
-        guard !looping, wantsPlayback, !isBusy, !cropAdjusting, !showReview, source != nil, playbackMode == .repeatSelection else { return }
+    private func restart(from seconds: Double) {
+        guard !looping, !isBusy, !cropAdjusting, !showReview, source != nil else { return }
         looping = true
         let revision = playbackRevision; let sourceGeneration = generation
-        player.seek(to: CMTime(seconds: settings.start + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+        player.seek(to: CMTime(seconds: seconds + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
                 guard let self else { return }
                 self.looping = false
-                if finished && self.wantsPlayback && self.playbackRevision == revision && self.generation == sourceGeneration && !self.isBusy && !self.showReview && !self.cropAdjusting && self.playbackMode == .repeatSelection { self.player.play(); self.player.rate = Float(self.speed); self.isPlaying = true }
+                if finished && self.wantsPlayback && self.playbackRevision == revision && self.generation == sourceGeneration && !self.isBusy && !self.showReview && !self.cropAdjusting { self.player.play(); self.player.rate = Float(self.speed); self.isPlaying = true }
             }
         }
     }
