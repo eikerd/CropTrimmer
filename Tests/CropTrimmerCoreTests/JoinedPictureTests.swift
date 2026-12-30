@@ -94,6 +94,26 @@ final class JoinedPictureTests: XCTestCase {
         return data
     }
 
+    /// FFmpeg drops the time before a file's first stream when it reads it, so it is no part of the join.
+    func testSegmentsThatStartLateStillJoin() async throws {
+        for sound in [false, true] {
+            var segments: [URL] = []
+            for index in 0..<3 {
+                let url = directory.appendingPathComponent("late-\(sound)-\(index).mp4")
+                try run(["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25"] + (sound ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : [])
+                        + ["-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-output_ts_offset", "1", url.path])
+                segments.append(url)
+            }
+            let engine = MediaEngine()
+            let source = try await engine.inspect(segments[0])
+            XCTAssertEqual(source.startTime, 1, accuracy: 0.1, "The fixture no longer starts late")
+            let request = JoinRequest(segments: segments, width: 160, height: 120, quality: .smaller, expectedDuration: 6,
+                                      settings: EditSettings(source: source), source: source)
+            let result = try await engine.join(request, to: directory.appendingPathComponent("late-\(sound).mp4")) { _, _ in }
+            XCTAssertEqual(result.duration, 6, accuracy: 0.2)
+        }
+    }
+
     /// Several slowed loops: each one's picture is a slow frame shorter than its sound at both ends,
     /// and a check that added up picture lengths refused a perfectly good clip.
     func testSlowLoopsWithSoundJoin() async throws {

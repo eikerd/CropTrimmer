@@ -303,14 +303,14 @@ public actor MediaEngine {
     }
 
     /// Where a movie's picture starts and ends, where its last stream ends, and how long one frame
-    /// lasts, on its own clock.
+    /// lasts. Counted from its first stream, as FFmpeg does when it reads a file.
     private struct Extent { let videoStart: Double; let videoEnd: Double; let end: Double; let frame: Double }
     private func extent(of url: URL) async throws -> Extent {
         let movie = try await inspect(url)
         let format = try await probe(url)["format"] as? [String: Any] ?? [:]
-        let videoEnd = movie.startTime + movie.duration
-        let end = (number(format["start_time"]) ?? 0) + (number(format["duration"]) ?? 0)
-        return Extent(videoStart: movie.startTime, videoEnd: videoEnd, end: max(videoEnd, end), frame: movie.fps > 0 ? 1 / movie.fps : 0)
+        let videoStart = movie.startTime - (number(format["start_time"]) ?? 0)
+        let videoEnd = videoStart + movie.duration
+        return Extent(videoStart: videoStart, videoEnd: videoEnd, end: max(videoEnd, number(format["duration"]) ?? 0), frame: movie.fps > 0 ? 1 / movie.fps : 0)
     }
 
     /// The filtergraph a join runs: every segment conformed to one frame, one pixel format, one

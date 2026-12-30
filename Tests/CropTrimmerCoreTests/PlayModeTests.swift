@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 import XCTest
 @testable import CropTrimmer
@@ -163,6 +164,22 @@ final class PlayModeTests: XCTestCase {
         XCTAssertEqual(model.loops.selectedID, order[0], "Play after the end starts over")
         XCTAssertEqual(model.position, 11.4, accuracy: 0.05)
         model.pause()
+    }
+
+    /// A loop ending where the movie does is reported twice, by its B and by the end of the item.
+    @MainActor
+    func testALoopEndingWithTheMovieAdvancesTheSequenceOnce() async throws {
+        let model = try await editor([(11, 12), (1, 1.5), (4, 4.5)])
+        defer { model.shutdown() }
+        let ids = model.loops.ranges.map(\.id)
+        model.repeats = false
+        model.selectAllLoops()
+        model.togglePlayback()
+        try await waitUntil({ model.isPlaying && model.position > 11.1 }, "the first loop to play")
+        let item = try XCTUnwrap(model.player.currentItem)
+        for _ in 0..<2 { NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item) }
+        XCTAssertEqual(model.loops.selectedID, ids[1], "The second report must not skip a loop")
+        try await waitUntil({ !model.isPlaying && model.loops.selectedID == ids[2] && model.position >= 4.49 }, "the rest of the sequence")
     }
 
     @MainActor

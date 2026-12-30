@@ -674,8 +674,17 @@ final class EditorModel: ObservableObject {
         let seconds = max(0, min(source.duration, seconds))
         playbackRevision &+= 1
         position = seconds
-        player.seek(to: CMTime(seconds: seconds + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero)
+        let revision = playbackRevision
+        seekUnderWay = revision
+        player.seek(to: CMTime(seconds: seconds + playbackOrigin, preferredTimescale: 60000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.seekUnderWay == revision else { return }
+                self.seekUnderWay = nil
+            }
+        }
     }
+    /// The latest seek still on its way, by the revision it was made at.
+    private var seekUnderWay: UInt64?
     func pause() { wantsPlayback = false; playbackRevision &+= 1; player.pause(); isPlaying = false }
     func togglePlayback() {
         guard source != nil, !isBusy, !showReview else { return }
@@ -1040,7 +1049,9 @@ final class EditorModel: ObservableObject {
 
     /// Playback ran into B, or into the end of the movie.
     private func reachedEnd() {
-        guard wantsPlayback else { return }
+        // A loop that ends with the movie is reported by both observers. The first report moves the
+        // playhead, so one that arrives before it has landed is about where it was.
+        guard wantsPlayback, seekUnderWay == nil else { return }
         switch playbackMode {
         case .sequence where canSelectNextLoop || (repeats && loops.ranges.count > 1): advanceToNextLoop()
         case .clip, .sequence:
