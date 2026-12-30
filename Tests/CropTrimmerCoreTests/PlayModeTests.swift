@@ -102,6 +102,9 @@ final class PlayModeTests: XCTestCase {
         // So are two on different controls of one loop.
         model.clickLoop(ids[2], on: .number, at: 300); model.clickLoop(ids[2], on: .queueTitle, at: 300.1)
         XCTAssertEqual(model.playbackMode, .clip, "Neither control was double-clicked")
+        // And two with the original selected in between.
+        model.clickLoop(ids[2], on: .number, at: 400); model.selectOriginal(); model.clickLoop(ids[2], on: .number, at: 400.2)
+        XCTAssertEqual(model.playbackMode, .clip, "The original was selected between the clicks")
         XCTAssertEqual(model.speed, 0.5)
 
         model.settings.rotation = 90
@@ -189,10 +192,13 @@ final class PlayModeTests: XCTestCase {
         let ids = model.loops.ranges.map(\.id)
         model.suggestAutomaticColorCorrection(for: ids[0])
         XCTAssertEqual(model.autoColorLoopID, ids[0])
+        model.reorderLoop(ids[0], to: 1)
         try await waitUntil({ !model.isSuggestingColor }, "the correction")
         XCTAssertNil(model.errorMessage)
-        XCTAssertNotNil(model.loops.ranges[0].settings.color.baseLUT)
-        XCTAssertNil(model.loops.ranges[1].settings.color.baseLUT, "The selected loop is not the one that was asked for")
+        XCTAssertEqual(model.loops.ranges.map(\.id), [ids[1], ids[0]])
+        XCTAssertTrue(model.status.hasPrefix("Loop 2:"), "It moved while it was being analyzed: \(model.status)")
+        XCTAssertNotNil(model.loops.ranges[1].settings.color.baseLUT)
+        XCTAssertNil(model.loops.ranges[0].settings.color.baseLUT, "The selected loop is not the one that was asked for")
         XCTAssertEqual(model.loops.selectedID, ids[1])
         XCTAssertNil(model.autoColorLoopID)
     }

@@ -297,6 +297,8 @@ final class EditorModel: ObservableObject {
                 }.value
                 try Task.checkCancellation()
                 guard self.generation == requestedGeneration else { return }
+                // It may have been moved in the queue meanwhile, which renumbers it.
+                let name = self.loops.ranges.firstIndex { $0.id == loopID }.map { "Loop \($0 + 1)" } ?? name
                 guard self.loops.ranges.first(where: { $0.id == loopID })?.settings == loop.settings else {
                     self.status = "\(name) changed while it was being analyzed; try again"
                     return
@@ -724,6 +726,7 @@ final class EditorModel: ObservableObject {
     /// The filmstrip is the original movie, so touching it selects the original.
     func scrub(to seconds: Double) {
         guard !isBusy, !showReview, source != nil else { return }
+        lastLoopClick = nil
         // Scrubbing under an open crop checks its framing, so the crop and its loop stay.
         if cropAdjusting { pause(); seek(seconds); return }
         if scrubResumes == nil { scrubResumes = wantsPlayback }
