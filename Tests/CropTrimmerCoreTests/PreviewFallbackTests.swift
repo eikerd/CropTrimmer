@@ -146,6 +146,8 @@ final class PreviewFallbackTests: XCTestCase {
         try await waitUntil { !model.isBusy }
         let source = try XCTUnwrap(model.source, model.errorMessage ?? "open failed")
         XCTAssertEqual(source.duration, 4, accuracy: 0.05)
+        let details = try await model.originalDetails(for: url)
+        XCTAssertTrue(details.hasPrefix(timeLabel(source.duration)), "The Exports sheet and the editor give one length: \(details)")
         model.addLoop(); model.resetRange()
         try await waitUntil { model.loops.selectedID.map { model.queuePlans[$0] != nil } ?? false }
         model.export()
