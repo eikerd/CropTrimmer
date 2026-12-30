@@ -64,16 +64,14 @@ public struct JoinRequest: Sendable {
     }
 }
 public enum PlaybackMode: String, CaseIterable, Codable, Sendable {
-    case repeatSelection = "A–B repeat", whole = "Whole movie", once = "Play selection once"
-    /// Every loop in turn, in timeline order, wrapping round at the last one and playing nothing
-    /// in between. Each loop keeps its own speed while it is the one playing.
-    case allLoops = "Play all loops"
-    /// The mode a single click on the transport's mode button moves to, VLC-style.
-    public var next: Self {
-        switch self { case .repeatSelection: .once; case .once: .allLoops; case .allLoops: .whole; case .whole: .repeatSelection }
-    }
+    /// The source file from start to end, exactly as it is: no loop's crop, rotation, color or speed.
+    case original = "Original movie"
+    /// Every loop in turn, in queue order, playing nothing in between. Each keeps its own speed.
+    case sequence = "Sequence"
+    /// The selected loop alone, for working on it.
+    case clip = "Clip"
     /// True where playback is bounded by a loop's A and B rather than by the whole movie.
-    public var followsLoop: Bool { self != .whole }
+    public var followsLoop: Bool { self != .original }
 }
 
 public struct PixelRect: Codable, Equatable, Sendable {

@@ -14,6 +14,10 @@ public struct MovieLoop: Identifiable, Equatable, Sendable {
         id = UUID(); self.settings = settings; self.colorIndex = colorIndex
         self.settings.start = start; self.settings.end = end
     }
+    /// The same edit under a new identity and color.
+    fileprivate init(copying loop: MovieLoop, colorIndex: Int) {
+        self.init(start: loop.start, end: loop.end, settings: loop.settings, colorIndex: colorIndex)
+    }
     fileprivate mutating func setRange(start: Double, end: Double) {
         settings.start = start; settings.end = end
     }
@@ -58,8 +62,15 @@ public struct MovieLoops: Equatable, Sendable {
     /// the selected loop already ends at the movie's end (nothing beyond float dust remains) does it
     /// fall back to an unused spot; overlap is allowed and remains editable. The new loop's color is
     /// `colorIndex`, or a random one whose hue no other loop uses.
-    @discardableResult public mutating func add(length requestedLength: Double, at playhead: Double = 0, settings: EditSettings = EditSettings(), colorIndex: Int? = nil) -> Bool {
+    ///
+    /// `below` names a loop to chain from instead of the selected one; the new loop then goes directly
+    /// under it in the queue rather than at the end.
+    @discardableResult public mutating func add(length requestedLength: Double, at playhead: Double = 0, settings: EditSettings = EditSettings(), colorIndex: Int? = nil, below anchorID: UUID? = nil) -> Bool {
         guard sourceDuration > 0 else { return false }
+        let anchorIndex = anchorID.flatMap { id in ranges.firstIndex { $0.id == id } }
+        guard anchorID == nil || anchorIndex != nil else { return false }
+        let anchor = anchorIndex.map { ranges[$0] } ?? selected
+        let destination = anchorIndex.map { $0 + 1 } ?? ranges.count
         let length = Self.length(requestedLength, within: sourceDuration)
         let color = colorIndex.flatMap { LoopPalette.isValid($0) ? $0 : nil } ?? LoopPalette.randomIndex(avoiding: ranges.map(\.colorIndex))
         if ranges.isEmpty {
@@ -69,13 +80,13 @@ public struct MovieLoops: Equatable, Sendable {
             ranges = [loop]; selectedID = loop.id
             return true
         }
-        if let out = selected?.end, sourceDuration - out > 0.001 {
-            let loop = MovieLoop(start: out, end: min(out + length, sourceDuration), settings: selected?.settings ?? EditSettings(), colorIndex: color)
-            ranges.append(loop); selectedID = loop.id
+        if let out = anchor?.end, sourceDuration - out > 0.001 {
+            let loop = MovieLoop(start: out, end: min(out + length, sourceDuration), settings: anchor?.settings ?? EditSettings(), colorIndex: color)
+            ranges.insert(loop, at: destination); selectedID = loop.id
             return true
         }
         let latestStart = sourceDuration - length
-        var start = min(selected?.end ?? 0, latestStart)
+        var start = min(anchor?.end ?? 0, latestStart)
         if ranges.contains(where: { abs($0.start - start) < 0.001 && abs($0.duration - length) < 0.001 }), latestStart > 0 {
             let points = ([0, latestStart] + ranges.map(\.start).filter { $0 <= latestStart }).sorted()
             let gaps = zip(points, points.dropFirst()).map { ($0, $1) }
@@ -83,8 +94,27 @@ public struct MovieLoops: Equatable, Sendable {
                 start = (widest.0 + widest.1) / 2
             }
         }
-        let loop = MovieLoop(start: start, end: start + length, settings: selected?.settings ?? EditSettings(), colorIndex: color)
-        ranges.append(loop); selectedID = loop.id
+        let loop = MovieLoop(start: start, end: start + length, settings: anchor?.settings ?? EditSettings(), colorIndex: color)
+        ranges.insert(loop, at: destination); selectedID = loop.id
+        return true
+    }
+
+    /// Puts a copy of a loop, range and every setting included, directly under it and selects the copy.
+    @discardableResult public mutating func duplicate(_ id: UUID, colorIndex: Int? = nil) -> Bool {
+        guard let index = ranges.firstIndex(where: { $0.id == id }) else { return false }
+        let color = colorIndex.flatMap { LoopPalette.isValid($0) ? $0 : nil } ?? LoopPalette.randomIndex(avoiding: ranges.map(\.colorIndex))
+        let copy = MovieLoop(copying: ranges[index], colorIndex: color)
+        ranges.insert(copy, at: index + 1); selectedID = copy.id
+        return true
+    }
+
+    /// Moves a loop to `index` in the queue, which is the order the sequence plays and exports in.
+    /// The index is clamped; the selection stays on the same loop. False when nothing moved.
+    @discardableResult public mutating func reorder(_ id: UUID, to index: Int) -> Bool {
+        guard let current = ranges.firstIndex(where: { $0.id == id }) else { return false }
+        let destination = max(0, min(index, ranges.count - 1))
+        guard destination != current else { return false }
+        ranges.insert(ranges.remove(at: current), at: destination)
         return true
     }
 

@@ -158,22 +158,23 @@ final class EditorIntegrationTests: XCTestCase {
         try await waitUntil { abs(model.player.currentTime().seconds - 3) < 0.05 }
         XCTAssertFalse(model.isPlaying)
         model.settings.end = 1.4
-        model.playbackMode = .once
+        model.repeats = false
         model.togglePlayback()
         try await waitUntil { !model.isPlaying && abs(model.position - 1.4) < 0.05 }
-        model.playbackMode = .repeatSelection
+        model.repeats = true
         model.togglePlayback()
         try await Task.sleep(for: .milliseconds(750))
         XCTAssertTrue(model.isPlaying)
         XCTAssertGreaterThanOrEqual(model.position, 1)
         XCTAssertLessThan(model.position, 1.45)
         model.stop()
-        model.playbackMode = .whole
+        model.selectOriginal()
         model.stop()
         try await waitUntil { model.player.currentTime().seconds < 0.05 }
         model.muted = true; model.volume = 0.4
         XCTAssertTrue(model.player.isMuted)
         XCTAssertEqual(model.player.volume, 0.4, accuracy: 0.001)
+        model.selectLoop(try XCTUnwrap(model.loops.selectedID))
         model.settings.end = 3
         let first = try XCTUnwrap(model.loops.selectedID)
         model.settings.cropEnabled = true
@@ -237,7 +238,7 @@ final class EditorIntegrationTests: XCTestCase {
         XCTAssertEqual(model.loops.selectedID, second)
         XCTAssertEqual(model.settings, secondSettings)
         XCTAssertEqual(model.position, secondSettings.start)
-        XCTAssertEqual(model.playbackMode, .repeatSelection)
+        XCTAssertEqual(model.playbackMode, .clip)
         XCTAssertFalse(model.isPlaying)
         model.selectAdjacentLoop(-1)
         XCTAssertEqual(model.loops.selectedID, first)
@@ -510,7 +511,7 @@ final class EditorIntegrationTests: XCTestCase {
         XCTAssertEqual(model.loops.ranges.map(\.id), ids)
 
         model.playAllLoops()
-        XCTAssertEqual(model.playbackMode, .allLoops)
+        XCTAssertEqual(model.playbackMode, .sequence)
         XCTAssertTrue(model.playsAllLoops, "Every loop reads as selected while they are all queued")
         XCTAssertEqual(model.loops.selectedID, ids[0], "Play-all starts at the first loop")
 
@@ -527,15 +528,14 @@ final class EditorIntegrationTests: XCTestCase {
         }
         model.pause()
 
-        // Deleting every loop while play-all runs must leave the mode, not sit in it with a
-        // player that has quietly stopped — that state needed two clicks to start playing again.
+        // Deleting every loop while the sequence plays falls back to the original movie, still playing.
         model.playAllLoops()
         try await waitUntil({ model.isPlaying }, timeout: 3)
         for id in model.loops.ranges.map(\.id) { model.removeLoop(id) }
         XCTAssertTrue(model.loops.ranges.isEmpty)
         model.seek(11.5)
-        try await waitUntil({ !model.isPlaying || model.playbackMode != .allLoops }, timeout: 8)
-        XCTAssertNotEqual(model.playbackMode, .allLoops, "Play-all steps aside once there is nothing to rotate through")
+        XCTAssertEqual(model.playbackMode, .original, "The sequence steps aside once there is nothing to rotate through")
+        model.pause()
         model.togglePlayback()
         try await waitUntil({ model.isPlaying }, timeout: 3)
         XCTAssertTrue(model.isPlaying, "One click restarts playback, not two")

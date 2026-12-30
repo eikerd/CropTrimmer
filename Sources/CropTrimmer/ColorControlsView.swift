@@ -9,13 +9,22 @@ struct ColorControlsView: View {
 
     private var edit: EditSettings { model.loops.ranges.first { $0.id == loopID }?.settings ?? EditSettings() }
 
+    private var working: Bool { model.autoColorLoopID == loopID }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Toggle("Color correction", isOn: binding(\.enabled)).toggleStyle(.checkbox)
+            HStack(spacing: 5) {
+                Toggle("Color correction", isOn: binding(\.enabled)).toggleStyle(.checkbox).fixedSize()
                     .help("Color correction always re-encodes.")
                     .accessibilityLabel("Loop \(number) enable color correction")
-                Spacer()
+                Spacer(minLength: 0)
+                Button { model.suggestAutomaticColorCorrection(for: loopID) } label: {
+                    Text("Auto").opacity(working ? 0 : 1)
+                        .overlay { if working { ProgressView().controlSize(.small).accessibilityLabel("Correcting Loop \(number) color") } }
+                }
+                    .disabled(model.isSuggestingColor)
+                    .help("Correct Loop \(number)'s color from a frame in its middle")
+                    .accessibilityLabel("Auto-adjust Loop \(number) color")
                 Button("Reset") { update { $0.color = ColorSettings() } }
                     .accessibilityLabel("Reset Loop \(number) color correction")
             }
