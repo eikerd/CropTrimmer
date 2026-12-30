@@ -727,8 +727,12 @@ final class EditorModel: ObservableObject {
         if resume { resumePlayback() }
     }
 
-    /// The original movie, from wherever the playhead is.
-    func selectOriginal() { scrub(to: position); endScrub() }
+    /// The original movie, from wherever the playhead is. Unlike a scrub, this finishes an open crop.
+    func selectOriginal() {
+        guard !isBusy, !showReview, source != nil else { return }
+        cropAdjusting = false
+        scrub(to: position); endScrub()
+    }
 
     /// Every loop at once: the sequence, from the top.
     func selectAllLoops() {
@@ -736,14 +740,16 @@ final class EditorModel: ObservableObject {
         keepingPlayback { pause(); playbackMode = .sequence; activateLoop(first.id) }
     }
 
-    private var lastLoopClick: (id: UUID, time: TimeInterval)?
+    /// The places a loop can be clicked. A double-click is two clicks on the same one.
+    enum LoopControl { case number, lane, queueTitle }
+    private var lastLoopClick: (id: UUID, control: LoopControl, time: TimeInterval)?
 
     /// One click works on that loop alone; a second within the double-click interval selects them all.
-    func clickLoop(_ id: UUID, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if let last = lastLoopClick, last.id == id, time - last.time <= NSEvent.doubleClickInterval {
+    func clickLoop(_ id: UUID, on control: LoopControl, at time: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if let last = lastLoopClick, last.id == id, last.control == control, time - last.time <= NSEvent.doubleClickInterval {
             lastLoopClick = nil; selectAllLoops()
         } else {
-            lastLoopClick = (id, time); selectLoop(id)
+            lastLoopClick = (id, control, time); selectLoop(id)
         }
     }
 

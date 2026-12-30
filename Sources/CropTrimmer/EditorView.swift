@@ -157,7 +157,7 @@ struct EditorView: View {
             }
             ForEach(Array(model.loops.ranges.enumerated()), id: \.element.id) { index, loop in
                 let isSelected = model.isHighlighted(loop.id)
-                Button { model.clickLoop(loop.id) } label: {
+                Button { model.clickLoop(loop.id, on: .number) } label: {
                     Text(String(index + 1)).fontWeight(.semibold).frame(width: 18)
                         .foregroundStyle(isSelected ? LoopColors.text(on: loop.colorIndex) : LoopColors.onDark(loop.colorIndex))
                 }
@@ -724,7 +724,7 @@ private struct LoopHeader: View {
                     }
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { model.clickLoop(loop.id) }
+                .onTapGesture { model.clickLoop(loop.id, on: .lane) }
             interactiveHeader.offset(x: barLeft)
         }.frame(height: Filmstrip.laneHeight).coordinateSpace(name: "loopHeaders")
     }
@@ -791,7 +791,7 @@ private struct LoopHeader: View {
             }
             .onEnded { value in
                 dragOrigin = nil; model.endLoopDrag()
-                if value.translation.width == 0 && value.translation.height == 0 { model.clickLoop(loop.id) }
+                if value.translation.width == 0 && value.translation.height == 0 { model.clickLoop(loop.id, on: .lane) }
             }
     }
 

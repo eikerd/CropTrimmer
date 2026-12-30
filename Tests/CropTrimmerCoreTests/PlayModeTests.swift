@@ -83,21 +83,24 @@ final class PlayModeTests: XCTestCase {
         XCTAssertEqual(model.playbackMode, .clip, "Adding a loop is working on that loop")
         model.setSpeed(0.5)
 
-        model.clickLoop(ids[1], at: 100)
+        model.clickLoop(ids[1], on: .lane, at: 100)
         XCTAssertEqual(model.playbackMode, .clip)
         XCTAssertEqual(ids.map(model.isHighlighted), [false, true, false])
         XCTAssertEqual(model.position, 4)
         XCTAssertFalse(model.isPlaying, "Selecting does not start playback")
 
-        model.clickLoop(ids[1], at: 100.1)
+        model.clickLoop(ids[1], on: .lane, at: 100.1)
         XCTAssertEqual(model.playbackMode, .sequence)
         XCTAssertEqual(ids.map(model.isHighlighted), [true, true, true])
         XCTAssertEqual(model.position, 1, "The sequence starts at its first loop")
         XCTAssertFalse(model.isPlaying)
 
         // Two quick clicks on different loops are two single clicks.
-        model.clickLoop(ids[0], at: 200); model.clickLoop(ids[2], at: 200.1)
+        model.clickLoop(ids[0], on: .lane, at: 200); model.clickLoop(ids[2], on: .lane, at: 200.1)
         XCTAssertEqual(model.playbackMode, .clip)
+        // So are two on different controls of one loop.
+        model.clickLoop(ids[2], on: .number, at: 300); model.clickLoop(ids[2], on: .queueTitle, at: 300.1)
+        XCTAssertEqual(model.playbackMode, .clip, "Neither control was double-clicked")
         XCTAssertEqual(model.speed, 0.5)
 
         model.settings.rotation = 90
@@ -131,6 +134,11 @@ final class PlayModeTests: XCTestCase {
         model.scrub(to: 2); model.endScrub()
         XCTAssertTrue(model.cropAdjusting)
         XCTAssertEqual(model.playbackMode, .clip)
+        // Asking for the original by name does leave the crop.
+        model.selectOriginal()
+        XCTAssertFalse(model.cropAdjusting)
+        XCTAssertEqual(model.playbackMode, .original)
+        XCTAssertEqual(model.position, 2, accuracy: 0.05)
     }
 
     /// Queue order is play order, and the movie's last moments can now sit first in it.

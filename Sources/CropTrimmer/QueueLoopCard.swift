@@ -45,7 +45,7 @@ struct QueueLoopCard: View {
     private var timeRow: some View {
         HStack(spacing: 4) {
             LoopColorSwatch(colorIndex: loop.colorIndex, number: number) { model.setLoopColor(loop.id, to: $0) }
-            Button { model.clickLoop(loop.id) } label: {
+            Button { model.clickLoop(loop.id, on: .queueTitle) } label: {
                 Text(String(format: "Loop %02d", number)).fontWeight(.semibold).fixedSize()
             }.buttonStyle(.plain).help("Click to work on Loop \(number) alone; double-click to play every loop as a sequence")
                 .accessibilityLabel("Select queue Loop \(number)")
