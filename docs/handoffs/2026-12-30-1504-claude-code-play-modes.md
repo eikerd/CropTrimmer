@@ -5,9 +5,9 @@ model: claude-opus-5-6
 repo: eikerd/CropTrimmer
 branch: play-modes
 pr: https://github.com/eikerd/CropTrimmer/pull/17
-state: pr-open
+state: merged
 deployed: no
-loose_ends: 1 (listed below)
+loose_ends: none
 supersedes: docs/handoffs/2026-12-25-1154-claude-code-playback-fallback.md
 ---
 
@@ -22,7 +22,8 @@ supersedes: docs/handoffs/2026-12-25-1154-claude-code-playback-fallback.md
 
 ## Where it is
 
-- Files that matter: EditorModel.swift, EditorView.swift, MovieLoops.swift, MediaEngine.swift (`join`), PlayModeTests.swift.
+- Files that matter: EditorModel.swift, EditorView.swift, MovieLoops.swift, MediaEngine.swift (`join`), PlayModeTests.swift, JoinedPictureTests.swift.
+- PR 17 finished three review rounds: six findings, all fixed. Scorecard: reports/pr-17.html.
 - Verified by: all 26 test classes after merging main; the failing sequence exported from its original movie, 72.08 s against 72.06 s asked for.
 
 ## What is deployed
@@ -31,11 +32,11 @@ Nothing. The app is built locally with scripts/build-app.sh.
 
 ## Loose ends
 
-- PR 17 needs its three review rounds, scorecard and merge. CodeRabbit's free limit and a Copilot run stuck in GitHub's queue both held up PR 16's rounds; check that each really reviewed.
+None.
 
 ## Next agent: start here
 
-1. Read the reviews on PR 17's newest commit, fix or answer them, and finish the rounds.
+1. Nothing is pending. Copilot reviews of this repo can sit in the GitHub queue for 20 minutes or more, and CodeRabbit allows one free review an hour.
 
 ## Decided by the owner
 
